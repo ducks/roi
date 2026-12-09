@@ -26,12 +26,19 @@ unauthenticated against 5,000 authenticated.
 `history` for per-repository commit attribution, `releases` for
 distribution, `repositories` for metadata and languages.
 
-**Not used, with reasons:**
+**Not used for counts, with reasons:**
 
 - *Search API.* Reports a higher commit count for the same window because
   it counts all branches and forks, flags its own totals as incomplete,
   and paginates only to 1,000 results. For `ducks` in 2026 it reported
   10,057 against the authoritative 8,552.
+
+  It *is* used to discover which repositories the developer opened pull
+  requests against, because that is a set of names rather than a count
+  and the cap only makes the set a lower bound. Without it, external
+  contributions made by pull request are invisible: for the reference
+  account the commit breakdown found 3 external repositories and pull
+  request search found 11 more.
 - *Events API.* Returned 12 days of history in testing against a
   documented cap of 300 events or 90 days. Cannot support year-over-year
   comparison.

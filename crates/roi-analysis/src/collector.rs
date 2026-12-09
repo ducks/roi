@@ -181,9 +181,28 @@ impl<'a> Collector<'a> {
         // ---- Stage 2: GitHub activity per period -----------------------
         progress.set(Stage::CollectingGitHubActivity, StageState::Running);
         let mut gh_detail = Vec::new();
+
+        // Repositories outside the developer's account that they
+        // contributed to. Repository discovery uses ownerAffiliations
+        // OWNER and so never sees these, but the contribution breakdown
+        // names them, and without it external contributions would report
+        // a confident zero about data never collected.
+        let mut external_repos: Vec<String> = Vec::new();
+        let mut pr_search_truncated = false;
+
         for period in periods {
             match github.contribution_totals(login, *period).await {
                 Ok(totals) => {
+                    let prefix = format!("{}/", login.to_ascii_lowercase());
+                    for (repo, count) in &totals.by_repository {
+                        if *count > 0
+                            && !repo.to_ascii_lowercase().starts_with(&prefix)
+                            && !external_repos.contains(repo)
+                        {
+                            external_repos.push(repo.clone());
+                        }
+                    }
+
                     // Daily events only. The per-repository breakdown
                     // describes the same commits from another angle, so
                     // storing both under one kind would double-count.
@@ -233,6 +252,30 @@ impl<'a> Collector<'a> {
                 }
             }
         }
+        // Pull request search, per period, to catch external work that
+        // never reached a default branch. For many developers a merged
+        // PR to someone else's project is their only external
+        // contribution, and the commit breakdown cannot see it.
+        for period in periods {
+            match github.pull_request_repositories(login, *period).await {
+                Ok((repos, truncated)) => {
+                    pr_search_truncated |= truncated;
+                    let prefix = format!("{}/", login.to_ascii_lowercase());
+                    for repo in repos {
+                        if !repo.to_ascii_lowercase().starts_with(&prefix)
+                            && !external_repos.contains(&repo)
+                        {
+                            external_repos.push(repo);
+                        }
+                    }
+                }
+                Err(e) => self.log(&format!(
+                    "{}: pull request search failed: {e}",
+                    period.label()
+                )),
+            }
+        }
+
         progress.set(
             Stage::CollectingGitHubActivity,
             StageState::Done {
@@ -398,18 +441,35 @@ impl<'a> Collector<'a> {
         // One query per repository per period, so the work is bounded by
         // the concurrency limit rather than issued all at once.
         progress.set(Stage::CollectingGitHubActivity, StageState::Running);
-        let own_repos: Vec<String> = repos
+        let mut attribution_targets: Vec<String> = repos
             .iter()
             .filter(|r| !r.is_fork && !r.is_external_to(login))
             .map(|r| r.name_with_owner.clone())
             .collect();
+
+        // Third-party repositories the developer contributed to. These
+        // carry the same author-filtered query, so "my commits" stays
+        // separate from "all commits" in someone else's project too.
+        if !external_repos.is_empty() {
+            self.log(&format!(
+                "{} external repositories contributed to",
+                external_repos.len()
+            ));
+            attribution_targets.extend(external_repos.iter().cloned());
+        }
+        if pr_search_truncated {
+            self.log(
+                "pull request search exceeded one page, so the external repository \
+                 list is a lower bound",
+            );
+        }
 
         let mut attributed = 0usize;
         let mut attribution_failures = 0usize;
 
         for period in periods {
             let mut batch: Vec<Event> = Vec::new();
-            for chunk in own_repos.chunks(self.config.max_concurrency.max(1)) {
+            for chunk in attribution_targets.chunks(self.config.max_concurrency.max(1)) {
                 let pending: Vec<_> = chunk
                     .iter()
                     .filter_map(|full| {

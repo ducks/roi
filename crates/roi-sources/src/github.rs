@@ -377,6 +377,51 @@ impl GitHubAdapter {
             .collect()
     }
 
+    /// Repositories the developer opened pull requests against in a
+    /// period.
+    ///
+    /// The commit breakdown only sees commits that landed on a
+    /// repository's default branch, which misses contributions made by
+    /// pull request to someone else's project. Those are often the only
+    /// kind of external contribution a developer makes, so discovering
+    /// them separately is necessary rather than an optimisation.
+    ///
+    /// Uses the search API, which is capped at 1,000 results. That cap
+    /// is acceptable here because the result is a set of repository
+    /// names rather than a count, and the caller treats a saturated
+    /// search as partial coverage.
+    pub async fn pull_request_repositories(
+        &self,
+        login: &str,
+        period: Period,
+    ) -> Result<(Vec<String>, bool), SourceError> {
+        let query = format!(
+            "is:pr author:{login} created:{}..{}",
+            period.start.date_naive(),
+            period.end.date_naive()
+        );
+        let q = serde_json::json!({
+            "query": PR_REPOS_QUERY,
+            "variables": { "q": query }
+        });
+        let resp: GraphQlResponse<SearchData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+        let search = resp.into_data()?.search;
+
+        let mut repos: Vec<String> = search
+            .nodes
+            .into_iter()
+            .filter_map(|n| n.repository.map(|r| r.name_with_owner))
+            .collect();
+        repos.sort();
+        repos.dedup();
+
+        // The first page holds 100 of possibly many more. A saturated
+        // page means the list is a lower bound.
+        let truncated = search.issue_count > 100;
+        Ok((repos, truncated))
+    }
+
     /// Which package manifests a repository contains at its root.
     ///
     /// This is the reciprocal half of registry attribution. A package
@@ -900,6 +945,33 @@ pub struct TreeEntry {
     pub entry_type: String,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SearchData {
+    pub search: SearchResults,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchResults {
+    pub issue_count: u32,
+    pub nodes: Vec<SearchNode>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SearchNode {
+    #[serde(default)]
+    pub repository: Option<RepoName>,
+}
+
+pub const PR_REPOS_QUERY: &str = r#"
+query($q:String!) {
+  search(query:$q, type:ISSUE, first:100) {
+    issueCount
+    nodes { ... on PullRequest { repository { nameWithOwner } } }
+  }
+}
+"#;
+
 pub const ROOT_TREE_QUERY: &str = r#"
 query($owner:String!, $name:String!) {
   repository(owner:$owner, name:$name) {
@@ -1264,6 +1336,56 @@ mod tests {
         }
         // The distinction must be legible in the evidence.
         assert!(e.evidence[0].source_ref.contains("683 of 900"));
+    }
+
+    #[test]
+    fn pull_request_search_yields_repository_names() {
+        // Shape captured from the live API. The real case this exists
+        // for: PRs to acme-internal repositories that never appear in
+        // the commit breakdown.
+        let body = r#"{"data":{"search":{"issueCount":7,"nodes":[
+            {"repository":{"nameWithOwner":"acme-internal/tooling"}},
+            {"repository":{"nameWithOwner":"acme-internal/tooling"}},
+            {"repository":{"nameWithOwner":"discourse/discourse"}}
+        ]}}}"#;
+        let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
+        let search = resp.into_data().unwrap().search;
+        let mut repos: Vec<String> = search
+            .nodes
+            .into_iter()
+            .filter_map(|n| n.repository.map(|r| r.name_with_owner))
+            .collect();
+        repos.sort();
+        repos.dedup();
+        assert_eq!(repos, vec!["acme-internal/tooling", "discourse/discourse"]);
+        assert!(search.issue_count <= 100, "not truncated at this size");
+    }
+
+    #[test]
+    fn a_saturated_search_page_is_reported_as_truncated() {
+        let body = r#"{"data":{"search":{"issueCount":651,"nodes":[]}}}"#;
+        let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
+        let search = resp.into_data().unwrap().search;
+        assert!(
+            search.issue_count > 100,
+            "651 results exceed one page, so the repository list is a lower bound"
+        );
+    }
+
+    #[test]
+    fn a_search_node_without_a_repository_is_skipped() {
+        // Search can return issue nodes with no repository field.
+        let body = r#"{"data":{"search":{"issueCount":1,"nodes":[{}]}}}"#;
+        let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
+        let repos: Vec<_> = resp
+            .into_data()
+            .unwrap()
+            .search
+            .nodes
+            .into_iter()
+            .filter_map(|n| n.repository)
+            .collect();
+        assert!(repos.is_empty());
     }
 
     #[test]

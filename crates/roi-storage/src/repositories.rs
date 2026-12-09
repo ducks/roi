@@ -181,9 +181,14 @@ impl Store {
         period: Period,
         owner_login: &str,
     ) -> Result<(usize, usize)> {
+        // Only repositories that actually received a commit. A
+        // repository is queried for attribution because the developer
+        // was active there at some point, so a zero-weight row means
+        // "looked, found nothing in this period" rather than "contributed".
         let mut stmt = self.conn().prepare(
             "SELECT DISTINCT source_id FROM events
              WHERE kind = 'repository_commits_attributed'
+               AND weight > 0
                AND occurred_at >= ?1 AND occurred_at < ?2",
         )?;
         let rows = stmt.query_map(
@@ -432,6 +437,25 @@ mod tests {
             .repositories_maintained_in(Period::calendar_year(2026), 3)
             .unwrap();
         assert!(maintained.is_empty());
+    }
+
+    #[test]
+    fn a_repository_with_no_commits_in_the_period_is_not_a_contribution() {
+        // Attribution is queried for every repository the developer was
+        // ever active in, so a zero in one period must not count as
+        // having contributed during it.
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_events(&[
+                repo_commit_event("someone/active", at(2026, 5, 1), 12, false),
+                repo_commit_event("someone/dormant", at(2026, 5, 1), 0, false),
+            ])
+            .unwrap();
+
+        let (_own, external) = store
+            .repositories_touched_in(Period::calendar_year(2026), "ducks")
+            .unwrap();
+        assert_eq!(external, 1, "only the repository with commits counts");
     }
 
     #[test]

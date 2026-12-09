@@ -373,3 +373,39 @@ history scores low regardless of how much its owner did.
 
 Missing data renders as "not available" rather than zero, consistent
 with D3.
+
+### D30. External repositories are discovered from two sources
+
+Repository discovery uses `ownerAffiliations:[OWNER]`, so it sees only
+repositories the developer owns. External contributions were therefore
+reported as a confident observed zero about data that was never
+collected, which is precisely the failure `Coverage` exists to prevent.
+
+Found by the account owner noticing the number was wrong, not by a test.
+Fixtures cannot catch a question that is never asked.
+
+Two sources are now combined, because each misses what the other finds.
+
+`commitContributionsByRepository` names repositories where commits landed
+on the default branch. For the reference account this found 3 external
+repositories in 2026.
+
+Pull request search finds work contributed to someone else's project that
+never reached their default branch. This found 11 more, including 62
+commits to one repository and 56 to another, all of it employment work
+that the commit breakdown could not see. For many developers a merged
+pull request is their only external contribution, so this is necessary
+rather than an optimisation.
+
+The search API is capped, so a saturated result is recorded as a lower
+bound rather than presented as complete.
+
+### D31. A zero-commit attribution row is not a contribution
+
+`repositories_touched_in` requires `weight > 0`.
+
+Attribution is queried for every repository the developer was ever
+active in, across every period. A repository they contributed to in 2025
+still gets a 2026 query, which correctly returns zero. Counting that row
+would report a contribution in a period where none happened, which
+inflated the external count from 14 to 23 before the filter was added.

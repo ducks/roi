@@ -348,17 +348,34 @@ pub fn build_report(
     let (own_c, external_c) = store.repositories_touched_in(periods.comparison, display_name)?;
     let _ = (own_b, own_c);
 
+    // A zero here cannot be asserted as an observed zero when the
+    // per-repository breakdown is saturated: the cap truncates the list,
+    // so an external repository may simply have fallen off it.
+    let external_cov = |p: Period, n: usize| -> Coverage {
+        let base = gh_cov(p);
+        if n == 0 && matches!(base, Coverage::Partial { .. }) {
+            Coverage::Partial {
+                note: "no external contributions were found, but the per-repository breakdown \
+                       is capped at 100 repositories and is saturated, so an external \
+                       repository may have been truncated from the list"
+                    .into(),
+            }
+        } else {
+            base
+        }
+    };
+
     builder = builder.metric(
         "external_contributions",
         value_with(
             external_b as f64,
             periods.baseline,
-            gh_cov(periods.baseline),
+            external_cov(periods.baseline, external_b),
         ),
         value_with(
             external_c as f64,
             periods.comparison,
-            gh_cov(periods.comparison),
+            external_cov(periods.comparison, external_c),
         ),
     );
 

@@ -104,13 +104,50 @@ async fn execute(
     let db_path = state.db_path.clone();
     let login_owned = login.to_string();
 
+    // Collection and eligibility recording share one Store handle, so
+    // the account's dataset entry is written in the same database as its
+    // observations.
     let result = {
         let mut store = roi_storage::Store::open(&db_path)?;
-        let mut collector = roi_analysis::Collector::new(&config, &mut store, token, false);
-        collector.run(&login_owned, &periods).await
+        let mut collector = roi_analysis::Collector::new(&config, &mut store, token, false)
+            // A website visitor is not a volunteer, and the dataset
+            // records which this was.
+            .with_provenance(roi_research::Provenance::VisitorSubmitted);
+
+        match collector.run(&login_owned, &periods).await {
+            Ok((outcomes, progress, written)) => {
+                let canonical_id = collector.canonical_id();
+
+                // Register per-metric eligibility so the analysis
+                // contributes to aggregate research instead of being
+                // discarded once the report is rendered.
+                if let Some(id) = canonical_id {
+                    let periods = state.config.period_pair();
+                    let recorded = roi_analysis::build_report(
+                        &store,
+                        &format!("github:{login_owned}"),
+                        &login_owned,
+                        periods,
+                        false,
+                        state.config.maintenance_commit_threshold,
+                    )
+                    .and_then(|report| {
+                        roi_analysis::assemble::record_research_eligibility(&store, id, &report)
+                    });
+                    match recorded {
+                        Ok(n) => {
+                            tracing::info!(job = %job_id, "recorded eligibility for {n} metrics")
+                        }
+                        Err(e) => tracing::warn!(job = %job_id, "eligibility not recorded: {e}"),
+                    }
+                }
+                Ok((outcomes, progress, written, canonical_id))
+            }
+            Err(e) => Err(e),
+        }
     };
 
-    let (outcomes, progress, written) = match result {
+    let (outcomes, progress, written, canonical_id) = match result {
         Ok(v) => v,
         Err(e) => {
             // Record which stage failed before propagating, so the
@@ -170,6 +207,7 @@ async fn execute(
         job = %job_id,
         login = %login,
         written,
+        canonical_id = ?canonical_id,
         partial = had_failure,
         "collection finished"
     );

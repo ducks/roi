@@ -12,6 +12,7 @@ roi-core.workspace = true
 roi-identity.workspace = true
 roi-metrics.workspace = true
 roi-sources.workspace = true
+roi-research.workspace = true
 roi-storage.workspace = true
 anyhow.workspace = true
 futures.workspace = true

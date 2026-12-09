@@ -216,6 +216,7 @@ async fn main() -> Result<()> {
             let mut collector =
                 roi_analysis::Collector::new(&config, &mut store, token, cli.verbose);
             let (outcomes, progress, written) = collector.run(&login, &periods).await?;
+            let canonical_id = collector.canonical_id();
 
             eprintln!();
             for (title, state) in &progress.stages {
@@ -233,6 +234,31 @@ async fn main() -> Result<()> {
             }
 
             eprintln!("\n{written} events written to {}", config.database);
+
+            // Register the account's per-metric eligibility, so the
+            // analysis contributes to aggregate research rather than
+            // being discarded after the report is rendered.
+            let periods = resolve_period_pair(&config, None, None, false);
+            if let Some(canonical_id) = canonical_id {
+                match roi_analysis::build_report(
+                    &store,
+                    &format!("github:{login}"),
+                    &login,
+                    periods,
+                    false,
+                    config.maintenance_commit_threshold,
+                )
+                .and_then(|report| {
+                    roi_analysis::assemble::record_research_eligibility(
+                        &store,
+                        canonical_id,
+                        &report,
+                    )
+                }) {
+                    Ok(n) => eprintln!("recorded eligibility for {n} metrics"),
+                    Err(e) => eprintln!("warning: could not record research eligibility: {e}"),
+                }
+            }
 
             let failed: Vec<_> = outcomes
                 .iter()

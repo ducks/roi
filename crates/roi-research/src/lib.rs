@@ -15,10 +15,12 @@
 //!   history to compare while having no package attribution at all.
 
 pub mod aggregate;
+pub mod dataset;
 pub mod eligibility;
 pub mod snapshot;
 
 pub use aggregate::{Distribution, MetricAggregate, ThresholdShare, aggregate_metric};
+pub use dataset::{PopulationCounts, Provenance, population_counts, upsert_account};
 pub use eligibility::{Eligibility, IneligibilityReason, evaluate};
 pub use snapshot::{ResearchSnapshot, SnapshotBuilder};
 

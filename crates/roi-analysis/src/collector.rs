@@ -28,6 +28,11 @@ pub struct Collector<'a> {
     store: &'a mut Store,
     token: String,
     verbose: bool,
+    /// How this account entered the dataset. A visitor search is not a
+    /// volunteer, and the record must say which it was.
+    provenance: roi_research::Provenance,
+    /// Set once the account is resolved.
+    canonical_id: Option<i64>,
 }
 
 impl<'a> Collector<'a> {
@@ -37,7 +42,20 @@ impl<'a> Collector<'a> {
             store,
             token,
             verbose,
+            provenance: roi_research::Provenance::VisitorSubmitted,
+            canonical_id: None,
         }
+    }
+
+    /// Record how this account entered the dataset.
+    pub fn with_provenance(mut self, provenance: roi_research::Provenance) -> Self {
+        self.provenance = provenance;
+        self
+    }
+
+    /// The canonical account id, available after a run.
+    pub fn canonical_id(&self) -> Option<i64> {
+        self.canonical_id
     }
 
     fn log(&self, msg: &str) {
@@ -69,6 +87,23 @@ impl<'a> Collector<'a> {
         self.log(&format!(
             "resolved {login} (created {})",
             created_at.date_naive()
+        ));
+
+        // Register the canonical account keyed on the provider's stable
+        // id, so repeated searches update one developer rather than
+        // inflating the dataset, and a rename does not fork the history.
+        let provider_id = github_numeric_id(&node_id).unwrap_or_else(|| format!("node:{node_id}"));
+        let canonical_id = roi_research::dataset::upsert_account(
+            self.store.connection(),
+            "github",
+            &provider_id,
+            login,
+            Some(created_at),
+            self.provenance,
+        )?;
+        self.canonical_id = Some(canonical_id);
+        self.log(&format!(
+            "canonical account {canonical_id} (github id {provider_id})"
         ));
 
         let repos = match discover_repositories(&github, login, &self.token).await {

@@ -13,6 +13,43 @@ use roi_metrics::MetricValue;
 use roi_storage::Store;
 use roi_storage::events::ActorFilter;
 
+/// Record an analyzed account's per-metric eligibility in the research
+/// dataset.
+///
+/// Called after a report is built, using the same metric values the
+/// individual report shows, so the individual and aggregate views cannot
+/// diverge. Coverage drives eligibility rather than the bare numbers,
+/// because a zero from a failed fetch and a measured zero mean opposite
+/// things.
+pub fn record_research_eligibility(
+    store: &Store,
+    canonical_id: i64,
+    report: &Report,
+) -> Result<usize> {
+    let mut recorded = 0;
+    for section in &report.sections {
+        for m in &section.metrics {
+            let eligibility = roi_research::evaluate(
+                m.baseline.value,
+                m.baseline.coverage.is_comparable(),
+                m.comparison.value,
+                m.comparison.coverage.is_comparable(),
+                m.coverage.detail().unwrap_or("not collected"),
+            );
+            roi_research::dataset::put_eligibility(
+                store.connection(),
+                canonical_id,
+                &m.id,
+                report.baseline,
+                report.comparison,
+                &eligibility,
+            )?;
+            recorded += 1;
+        }
+    }
+    Ok(recorded)
+}
+
 /// Build a report from stored events.
 pub fn build_report(
     store: &Store,

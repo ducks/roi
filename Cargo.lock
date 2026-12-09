@@ -1432,6 +1432,7 @@ dependencies = [
  "roi-core",
  "roi-identity",
  "roi-metrics",
+ "roi-research",
  "roi-sources",
  "roi-storage",
  "serde",

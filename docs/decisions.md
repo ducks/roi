@@ -163,3 +163,136 @@ seven dimensions are reported separately and may disagree. Resolving a
 disagreement between commit volume and delivery evidence is the reader's
 job, and manufacturing a weighted score would hide exactly the tension the
 project is trying to surface.
+
+## 2026-12-09, public service
+
+### D14. Accounts are keyed on the provider's numeric id
+
+`canonical_accounts` has a unique constraint on
+`(platform, provider_account_id)`, not on the username. Logins are stored
+separately in `account_login_history`.
+
+A GitHub user can rename at will, and a released handle can be claimed by
+someone else. Keying on the username would create a second developer on
+every rename, inflating the dataset, and would let a reused handle inherit
+another person's history. Tests cover both cases.
+
+Old URLs keep working because login history is searched when the current
+login does not match.
+
+### D15. Jobs are claimed with a lease, not a flag
+
+`jobs.leased_until` holds a timestamp. A job is claimable when pending, or
+when running with an expired lease.
+
+A boolean `running` flag strands work permanently if the worker dies: the
+row looks busy forever and nothing reclaims it. A lease means a crash
+costs at most the lease duration. The claim is a conditional update, so two
+workers cannot both win the same row.
+
+Deduplication uses a unique partial index over live states only, so
+concurrent visitors share one job while a completed job still allows a
+later refresh.
+
+### D16. API budget is reserved before requests are issued
+
+`BudgetTracker::reserve` increments a central counter and refuses when the
+reservation would exceed the limit.
+
+Counting usage after the fact lets several workers each believe they have
+budget and collectively overshoot. Reserving first makes the overshoot
+impossible. The provider's own reported remaining count overrides the local
+tally, because another client may share the token and the provider knows
+better.
+
+### D17. One dead registry does not erase another's data
+
+Registry coverage is merged specially: a metric stays usable when at least
+one registry succeeded, and the coverage note names the registries that did
+not contribute.
+
+Taking the most pessimistic state across all registries, which is correct
+within a single source, made every delivery metric unusable in the real run
+because PyPI is unsupported. PyPI being unqueryable does not make collected
+crates.io publications unknown.
+
+### D18. Zero-baseline accounts are a population, not an exclusion
+
+`Eligibility::ZeroBaseline` counts toward a metric's population but
+contributes no multiplier, and the aggregate reports the count separately.
+
+The alternatives are both wrong. Dropping them hides real new activity and
+biases the sample toward developers who were already active. Assigning an
+arbitrary multiplier invents data. "Twelve developers published their first
+package" is a finding; "twelve developers improved infinitely" is not.
+
+### D19. Medians, with the mean shown beside them
+
+Aggregates report median, interquartile range and distribution. The mean is
+computed and displayed only to expose skew.
+
+Verified on seeded data: seven accounts with one outlier at 500x produced a
+median of 2.5x and a mean of 74.0x. Quoting the mean would describe one
+account and misrepresent the other six. `Distribution::is_skewed` flags the
+gap so the page explains it rather than hiding it.
+
+### D20. A population floor before publishing anything
+
+`MIN_POPULATION` of 5 for an aggregate, `MIN_COHORT` of 10 for a
+cohort-filtered figure. Below the floor, nothing is shown and the page says
+the study is still collecting.
+
+A median over three people describes those three people. A cohort figure
+combines a metric with self-reported context and is far more identifying,
+hence the higher floor.
+
+With the real one-account dataset this means the research page publishes
+nothing, which is the honest output rather than a failure.
+
+### D21. The collector lives in a shared crate
+
+`roi-analysis` owns collection, metric assembly and configuration.
+`roi-cli` and `roi-web` both consume it.
+
+A web report must be reproducible from the command line, which is only true
+if both run the same code. Two implementations would drift, and the
+divergence would show up as a report that cannot be reproduced.
+
+### D22. Provenance is written once
+
+`account_provenance` uses `ON CONFLICT DO NOTHING`.
+
+A visitor-submitted account must not be silently upgraded to look like a
+volunteer, and an owner-submitted record must not be downgraded by a later
+anonymous search. Both directions are wrong, so the first write wins and is
+never overwritten.
+
+### D23. Snapshots are withdrawn, not recalculated
+
+A published research snapshot stores its results and can be marked
+withdrawn. It is never recomputed in place.
+
+A citable finding must not change under a reader's feet, so growth in the
+dataset cannot alter it. But a removal request or a serious methodological
+error must be able to retract it, and retracting is honest where quietly
+substituting a new number is not.
+
+### D24. Static assets are embedded and HTMX is vendored
+
+CSS, JavaScript and HTMX are `include_str!`-ed into the binary and served
+from `/static`.
+
+A CDN script tag on every page is both a supply-chain dependency and a
+privacy leak, telling a third party who reads which report. Embedding also
+means one binary deploys with no asset directory to keep in sync. The
+resulting Content-Security-Policy can be `default-src 'self'`.
+
+### D25. Share text states observations, never causes
+
+`share_description` renders "Observed between 2025 and 2026: commits
+authored 6.3x" and a test forbids the words that would make it a causal
+claim.
+
+"AI made me a 6.3x developer" is the headline this project exists to
+interrogate, and generating it automatically would be asserting the
+conclusion the data cannot support.

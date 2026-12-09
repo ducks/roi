@@ -249,6 +249,26 @@ comparison unsupported until it has accumulated its own history.
    demonstration that percentage growth from a near-zero base is
    meaningless.
 
+## This is one developer
+
+Everything above describes a single account: the one belonging to the
+person who built the measuring tool. That is the weakest possible sample,
+and two specific biases follow from it.
+
+The tool was built while looking at this data, so its metrics were chosen
+partly because this account has them. An account with no published
+packages would get far less out of ROI than this one does.
+
+The aggregate research machinery exists and is tested, but with one
+analyzed account the research page correctly publishes nothing and says
+the study is still collecting. A median over one person is not a
+statistic. The population floor is five accounts for an aggregate figure
+and ten for a cohort comparison.
+
+Whatever the aggregate eventually shows, it will describe people who
+visited a website about AI and developer productivity. That is not a
+random sample of developers, and it never will be.
+
 ## What would strengthen this
 
 - True dated commit counts, which would require walking per-repository

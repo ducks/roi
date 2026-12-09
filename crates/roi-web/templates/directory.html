@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Analyzed accounts — {{ site_name }}{% endblock %}
+{% block description %}Accounts analyzed by ROI from public software development data.{% endblock %}
+
+{% block content %}
+<article class="directory">
+<h1>Analyzed accounts</h1>
+<p class="lede">
+  Every account ROI has analyzed, newest first. {{ total }} in total.
+</p>
+
+<p class="provenance-note">
+  Appearing here means someone entered this username and ROI analyzed
+  public data. It does not indicate that the developer requested the
+  analysis, participates in the research, endorses it, or uses AI tools.
+  Owners can request removal at any time.
+</p>
+
+{% if entries.is_empty() %}
+<p class="empty">No accounts have been analyzed on this instance yet.</p>
+{% else %}
+<table>
+  <thead>
+    <tr>
+      <th scope="col">Account</th>
+      <th scope="col">Last analyzed</th>
+      <th scope="col">Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {% for e in entries %}
+    <tr>
+      <th scope="row"><a href="/developer/{{ e.login }}">{{ e.login }}</a></th>
+      <td>{{ e.analyzed_at }}</td>
+      <td>
+        {% if e.opted_in %}<span class="tag">research participant</span>
+        {% else if e.owner_verified %}<span class="tag">owner verified</span>
+        {% else %}<span class="muted">public-data analysis</span>{% endif %}
+      </td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+
+{% if has_more %}
+<p><a href="/directory?offset={{ next_offset }}">Next page</a></p>
+{% endif %}
+{% if offset > 0 %}
+<p><a href="/directory?offset={{ prev_offset }}">Previous page</a></p>
+{% endif %}
+{% endif %}
+
+<p class="fine">
+  This list is deliberately unranked and shows no metrics. ROI does not
+  rank developers, and a browsable column of multipliers beside names
+  would do exactly that. To see an account's figures, open its report.
+</p>
+<p class="fine">
+  Removal requests and corrections: see
+  <a href="/participate">privacy and participation</a>.
+</p>
+</article>
+{% endblock %}

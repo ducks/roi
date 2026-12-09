@@ -150,8 +150,8 @@ make build
 ```
 
 Routes: `/` to submit a username, `/developer/{login}` for a report,
-`/research` for aggregate findings, `/methodology`, `/participate`, and
-`/healthz` for monitoring.
+`/directory` for analyzed accounts, `/research` for aggregate findings,
+`/methodology`, `/participate`, and `/healthz` for monitoring.
 
 Server-rendered HTML with HTMX for collection progress. HTMX is vendored
 and static assets are embedded in the binary, so there is no CDN

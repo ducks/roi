@@ -37,12 +37,17 @@ const CSS: &str = include_str!("../static/roi.css");
 const JS: &str = include_str!("../static/roi.js");
 const HTMX: &str = include_str!("../static/htmx.min.js");
 
-/// Discourage crawlers from queueing collection work.
+/// Discourage crawlers from queueing collection work, and from indexing
+/// the account directory.
 ///
 /// The analyze endpoint costs real API budget, so it is disallowed even
-/// though it is a POST, and report pages are allowed since they are
-/// cached reads.
-const ROBOTS: &str = "User-agent: *\nDisallow: /analyze\nDisallow: /jobs/\nAllow: /\n";
+/// though it is a POST. The directory is disallowed because it lists
+/// people who did not ask to be listed: reachable for a visitor who
+/// follows a link, but not surfaced in search results for someone's
+/// name. Individual reports stay allowed, since they are cached reads
+/// that a developer may want to share.
+const ROBOTS: &str =
+    "User-agent: *\nDisallow: /analyze\nDisallow: /jobs/\nDisallow: /directory\nAllow: /\n";
 
 async fn serve_css() -> impl axum::response::IntoResponse {
     asset("text/css; charset=utf-8", CSS)

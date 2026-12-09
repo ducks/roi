@@ -296,3 +296,33 @@ claim.
 "AI made me a 6.3x developer" is the headline this project exists to
 interrogate, and generating it automatically would be asserting the
 conclusion the data cannot support.
+
+### D26. The account directory lists everyone, without metrics
+
+`/directory` lists every analyzed account rather than only those whose
+owners opted in.
+
+The initial implementation was opt-in only, on the reasoning that listing
+people who were merely searched for publishes other people's search
+history. The counter-argument prevailed: ROI's figures are derived
+statistics it computed, not republished GitHub content, and the data
+behind them is public. An opt-in directory with no opt-ins is also an
+empty page that provides no evidence the dataset is real.
+
+Three constraints keep this from becoming the thing the brief rules out.
+
+No metric values appear in the listing, because a sortable column of
+multipliers beside names is a leaderboard, and "rank developers
+competitively" is an explicit non-goal. The page says so on itself.
+
+`robots.txt` disallows `/directory`, so it is reachable by link but does
+not surface on a search for someone's name. Individual reports remain
+indexable, since a developer may want to share theirs.
+
+Every row is labelled with how the account entered the dataset, and the
+default label is "public-data analysis". Verified ownership and research
+participation are shown only when actually present, so the listing cannot
+imply consent that was never given.
+
+Removal is verified to drop an account from both the listing and the
+count on the next request.

@@ -246,6 +246,76 @@ pub fn eligibility_for_metric(
     Ok(out)
 }
 
+/// One row in the public directory of analyzed accounts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DirectoryEntry {
+    pub login: String,
+    pub analyzed_at: Option<DateTime<Utc>>,
+    /// Whether the owner has proven they control the account. Most
+    /// entries are visitor-submitted, and the directory says so rather
+    /// than implying participation.
+    pub owner_verified: bool,
+    /// Whether the owner opted into public discovery. Distinct from
+    /// being listed, so a participant can be marked as such.
+    pub opted_in: bool,
+}
+
+/// Accounts in the public directory, newest analysis first.
+///
+/// Excluded accounts are omitted by the join, so a removal request takes
+/// effect here immediately.
+///
+/// Deliberately returns no metric values. The directory answers "has
+/// this account been analyzed" rather than "who changed the most",
+/// because a column of multipliers beside names sorts into a ranking,
+/// and ranking developers is a stated non-goal.
+pub fn directory(conn: &Connection, limit: i64, offset: i64) -> Result<Vec<DirectoryEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT a.current_login,
+                a.last_analyzed_at,
+                p.owner_verified_at IS NOT NULL AS verified,
+                COALESCE(r.consent_public_profile, 0) AS opted_in
+         FROM canonical_accounts a
+         LEFT JOIN account_provenance p ON p.canonical_id = a.id
+         LEFT JOIN research_participants r
+                ON r.canonical_id = a.id AND r.withdrawn_at IS NULL
+         LEFT JOIN exclusions x
+                ON x.platform = a.platform
+               AND (x.provider_account_id = a.provider_account_id
+                    OR x.login = a.current_login COLLATE NOCASE)
+         WHERE x.id IS NULL
+         ORDER BY a.last_analyzed_at DESC, a.current_login ASC
+         LIMIT ?1 OFFSET ?2",
+    )?;
+
+    let rows = stmt.query_map(params![limit, offset], |r| {
+        Ok(DirectoryEntry {
+            login: r.get(0)?,
+            analyzed_at: r
+                .get::<_, Option<String>>(1)?
+                .and_then(|s| DateTime::parse_from_rfc3339(&s).ok())
+                .map(|d| d.with_timezone(&Utc)),
+            owner_verified: r.get::<_, i64>(2)? != 0,
+            opted_in: r.get::<_, i64>(3)? != 0,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// Total accounts listable in the directory, for pagination.
+pub fn directory_count(conn: &Connection) -> Result<i64> {
+    Ok(conn.query_row(
+        "SELECT COUNT(*) FROM canonical_accounts a
+         LEFT JOIN exclusions x
+                ON x.platform = a.platform
+               AND (x.provider_account_id = a.provider_account_id
+                    OR x.login = a.current_login COLLATE NOCASE)
+         WHERE x.id IS NULL",
+        [],
+        |r| r.get(0),
+    )?)
+}
+
 /// Population counts for a snapshot. Each is a distinct population.
 pub fn population_counts(conn: &Connection) -> Result<PopulationCounts> {
     let one = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
@@ -606,6 +676,152 @@ mod tests {
             "a removal must drop the account from future aggregates"
         );
         assert_eq!(population_counts(conn).unwrap().analyzed, 1);
+    }
+
+    #[test]
+    fn the_directory_lists_analyzed_accounts() {
+        let s = store();
+        let conn = s.connection();
+        upsert_account(
+            conn,
+            "github",
+            "1",
+            "alpha",
+            None,
+            Provenance::VisitorSubmitted,
+        )
+        .unwrap();
+        upsert_account(
+            conn,
+            "github",
+            "2",
+            "beta",
+            None,
+            Provenance::OwnerSubmitted,
+        )
+        .unwrap();
+
+        let entries = directory(conn, 50, 0).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(directory_count(conn).unwrap(), 2);
+        // Neither has verified ownership or opted in, and the directory
+        // must not imply otherwise.
+        assert!(entries.iter().all(|e| !e.owner_verified && !e.opted_in));
+    }
+
+    #[test]
+    fn an_excluded_account_disappears_from_the_directory() {
+        let s = store();
+        let conn = s.connection();
+        upsert_account(
+            conn,
+            "github",
+            "1",
+            "keeper",
+            None,
+            Provenance::VisitorSubmitted,
+        )
+        .unwrap();
+        upsert_account(
+            conn,
+            "github",
+            "2",
+            "leaver",
+            None,
+            Provenance::VisitorSubmitted,
+        )
+        .unwrap();
+
+        conn.execute(
+            "INSERT INTO exclusions (platform, provider_account_id, login, reason, requested_at)
+             VALUES ('github','2','leaver','owner request',?1)",
+            params![Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+
+        let entries = directory(conn, 50, 0).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].login, "keeper");
+        assert_eq!(directory_count(conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_verified_owner_who_opted_in_is_marked_as_such() {
+        let s = store();
+        let conn = s.connection();
+        let id = upsert_account(
+            conn,
+            "github",
+            "1",
+            "owner",
+            None,
+            Provenance::OwnerSubmitted,
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE account_provenance SET owner_verified_at = ?1 WHERE canonical_id = ?2",
+            params![Utc::now().to_rfc3339(), id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO research_participants
+                 (canonical_id, joined_at, consent_aggregate, consent_public_profile)
+             VALUES (?1, ?2, 1, 1)",
+            params![id, Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+
+        let e = &directory(conn, 50, 0).unwrap()[0];
+        assert!(e.owner_verified);
+        assert!(e.opted_in);
+    }
+
+    #[test]
+    fn a_withdrawn_participant_is_no_longer_marked_as_opted_in() {
+        let s = store();
+        let conn = s.connection();
+        let id =
+            upsert_account(conn, "github", "1", "ex", None, Provenance::OwnerSubmitted).unwrap();
+        conn.execute(
+            "INSERT INTO research_participants
+                 (canonical_id, joined_at, withdrawn_at, consent_aggregate, consent_public_profile)
+             VALUES (?1, ?2, ?2, 1, 1)",
+            params![id, Utc::now().to_rfc3339()],
+        )
+        .unwrap();
+
+        let e = &directory(conn, 50, 0).unwrap()[0];
+        assert!(
+            !e.opted_in,
+            "withdrawal must take effect on the directory listing"
+        );
+    }
+
+    #[test]
+    fn the_directory_paginates() {
+        let s = store();
+        let conn = s.connection();
+        for i in 0..5 {
+            upsert_account(
+                conn,
+                "github",
+                &i.to_string(),
+                &format!("u{i}"),
+                None,
+                Provenance::VisitorSubmitted,
+            )
+            .unwrap();
+        }
+        assert_eq!(directory(conn, 2, 0).unwrap().len(), 2);
+        assert_eq!(directory(conn, 2, 4).unwrap().len(), 1);
+        assert_eq!(directory_count(conn).unwrap(), 5);
+    }
+
+    #[test]
+    fn an_empty_dataset_yields_an_empty_directory() {
+        let s = store();
+        assert!(directory(s.connection(), 50, 0).unwrap().is_empty());
+        assert_eq!(directory_count(s.connection()).unwrap(), 0);
     }
 
     #[test]

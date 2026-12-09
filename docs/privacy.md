@@ -79,6 +79,32 @@ Honouring a removal requires keeping a minimal suppression record,
 holding the platform and identifier and nothing else. Without it the next
 anonymous search would simply re-add the account.
 
+## The account directory
+
+`/directory` lists every analyzed account. Each row names the account,
+when it was last analyzed, and whether its owner has verified ownership
+or opted into the research. Most rows say "public-data analysis", which
+is what being searched for means.
+
+Three deliberate constraints:
+
+**No metrics are shown.** A browsable column of multipliers beside names
+sorts into a ranking, and ranking developers is a stated non-goal. The
+directory answers whether an account has been analyzed; the report
+answers by how much.
+
+**It is excluded from search engines.** `robots.txt` disallows
+`/directory`, so the page is reachable by following a link but does not
+surface when someone searches a developer's name. Individual reports stay
+indexable, since a developer may want to share one.
+
+**Removal takes effect immediately.** An excluded account disappears from
+the listing and from the count on the next request.
+
+Being listed does not indicate that a developer requested the analysis,
+participates in the research, endorses it, or uses AI tools. The page
+states this above the table rather than in a footnote.
+
 ## Aggregate exports
 
 Only aggregate results are exported. Individual-level rows are not,

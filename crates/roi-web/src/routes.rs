@@ -33,6 +33,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/developer/{login}/export.md", get(export_markdown))
         .route("/jobs/{id}", get(job_page))
         .route("/jobs/{id}/progress", get(job_progress))
+        .route("/directory", get(directory))
         .route("/research", get(research))
         .route("/research/export.json", get(research_export_json))
         .route("/research/export.csv", get(research_export_csv))
@@ -663,6 +664,75 @@ async fn export_markdown(
             .into_response(),
         Err(resp) => resp,
     }
+}
+
+#[derive(Template)]
+#[template(path = "directory.html")]
+struct DirectoryPage {
+    site_name: String,
+    total: i64,
+    entries: Vec<DirectoryRow>,
+    offset: i64,
+    next_offset: i64,
+    prev_offset: i64,
+    has_more: bool,
+}
+
+struct DirectoryRow {
+    login: String,
+    analyzed_at: String,
+    owner_verified: bool,
+    opted_in: bool,
+}
+
+#[derive(Deserialize)]
+struct Paging {
+    offset: Option<i64>,
+}
+
+/// How many accounts one directory page shows.
+const DIRECTORY_PAGE: i64 = 100;
+
+async fn directory(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(paging): axum::extract::Query<Paging>,
+) -> Response {
+    // Clamp the offset so a crafted query cannot ask for an absurd page.
+    let offset = paging.offset.unwrap_or(0).max(0);
+
+    let (total, entries) = {
+        let store = state.store.lock().unwrap();
+        let conn = store.connection();
+        let total = roi_research::dataset::directory_count(conn).unwrap_or(0);
+        let entries =
+            roi_research::dataset::directory(conn, DIRECTORY_PAGE, offset).unwrap_or_default();
+        (total, entries)
+    };
+
+    let rows: Vec<DirectoryRow> = entries
+        .into_iter()
+        .map(|e| DirectoryRow {
+            login: e.login,
+            analyzed_at: e
+                .analyzed_at
+                .map(|d| d.format("%Y-%m-%d").to_string())
+                .unwrap_or_else(|| "unknown".into()),
+            owner_verified: e.owner_verified,
+            opted_in: e.opted_in,
+        })
+        .collect();
+
+    let has_more = offset + (rows.len() as i64) < total;
+
+    render(DirectoryPage {
+        site_name: state.config.site_name.clone(),
+        total,
+        entries: rows,
+        offset,
+        next_offset: offset + DIRECTORY_PAGE,
+        prev_offset: (offset - DIRECTORY_PAGE).max(0),
+        has_more,
+    })
 }
 
 #[derive(Template)]

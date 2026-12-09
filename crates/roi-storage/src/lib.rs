@@ -65,6 +65,15 @@ impl Store {
         &self.conn
     }
 
+    /// Borrow the underlying connection.
+    ///
+    /// Exposed for `roi-jobs`, which owns the queue schema and needs to
+    /// run its own statements in the same database and transaction scope.
+    /// Prefer the typed methods on `Store` for everything else.
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
     pub(crate) fn conn_mut(&mut self) -> &mut Connection {
         &mut self.conn
     }

@@ -13,11 +13,18 @@ struct Migration {
     sql: &'static str,
 }
 
-static MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "initial",
-    sql: include_str!("../../../migrations/001_initial.sql"),
-}];
+static MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "initial",
+        sql: include_str!("../../../migrations/001_initial.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "public_service",
+        sql: include_str!("../../../migrations/002_public_service.sql"),
+    },
+];
 
 /// Apply every migration not yet recorded in `schema_migrations`.
 pub fn run(conn: &mut Connection) -> Result<()> {

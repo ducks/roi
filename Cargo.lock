@@ -1326,6 +1326,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "roi-jobs"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "roi-core",
+ "roi-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "roi-metrics"
 version = "0.1.0"
 dependencies = [
@@ -1345,6 +1360,20 @@ dependencies = [
  "roi-metrics",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "roi-research"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "roi-core",
+ "roi-metrics",
+ "roi-storage",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

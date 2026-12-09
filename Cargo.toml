@@ -7,6 +7,8 @@ members = [
     "crates/roi-identity",
     "crates/roi-analysis",
     "crates/roi-report",
+    "crates/roi-jobs",
+    "crates/roi-research",
     "crates/roi-cli",
 ]
 resolver = "3"
@@ -23,6 +25,8 @@ roi-core = { path = "crates/roi-core" }
 roi-storage = { path = "crates/roi-storage" }
 roi-sources = { path = "crates/roi-sources" }
 roi-identity = { path = "crates/roi-identity" }
+roi-jobs = { path = "crates/roi-jobs" }
+roi-research = { path = "crates/roi-research" }
 roi-metrics = { path = "crates/roi-metrics" }
 roi-analysis = { path = "crates/roi-analysis" }
 roi-report = { path = "crates/roi-report" }

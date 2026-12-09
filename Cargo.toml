@@ -6,6 +6,8 @@ members = [
     "crates/roi-sources",
     "crates/roi-identity",
     "crates/roi-analysis",
+    "crates/roi-report",
+    "crates/roi-cli",
 ]
 resolver = "3"
 

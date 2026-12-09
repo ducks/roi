@@ -1,0 +1,549 @@
+//! ROI command line interface.
+//!
+//! The CLI is a first-class interface: a web report can be reproduced
+//! entirely from here. Collection, metric assembly and rendering all come
+//! from the shared library crates, so the two front ends cannot drift.
+
+mod collect;
+mod config;
+mod metrics;
+
+use std::path::PathBuf;
+
+use anyhow::{Context, Result, bail};
+use chrono::{Datelike, Utc};
+use clap::{Parser, Subcommand, ValueEnum};
+use roi_analysis::StageState;
+use roi_core::{Period, PeriodPair};
+use roi_metrics::catalog;
+use roi_sources::adapter::SourceAdapter;
+use roi_storage::Store;
+
+use crate::config::Config;
+
+#[derive(Parser)]
+#[command(
+    name = "roi",
+    about = "Return on Inference: compare observable software engineering activity across periods",
+    long_about = "ROI collects observable public software engineering activity and compares \
+                  equivalent reporting periods.\n\nIt does not measure productivity, and a \
+                  change between periods is not evidence of a cause.",
+    version
+)]
+struct Cli {
+    /// Configuration file.
+    #[arg(long, default_value = "roi.toml", global = true)]
+    config: PathBuf,
+
+    /// Database path, overriding the configuration.
+    #[arg(long, global = true)]
+    database: Option<String>,
+
+    /// Print collection diagnostics.
+    #[arg(long, short, global = true)]
+    verbose: bool,
+
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Collect activity for a developer.
+    Collect {
+        /// Forge username.
+        login: String,
+        /// Years to collect, repeatable. Defaults to the configured
+        /// baseline and comparison years plus the preceding year.
+        #[arg(long = "year", value_name = "YEAR")]
+        years: Vec<i32>,
+    },
+
+    /// Compare two periods and render a report.
+    Compare {
+        login: String,
+        #[arg(long)]
+        baseline: Option<i32>,
+        #[arg(long)]
+        comparison: Option<i32>,
+        /// Truncate both periods to the same elapsed portion of the year.
+        #[arg(long)]
+        ytd: bool,
+        /// Exclude automated activity.
+        #[arg(long)]
+        exclude_bots: bool,
+        #[arg(long, value_enum, default_value_t = Format::Table)]
+        format: Format,
+        /// Write to a file instead of stdout.
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+
+    /// Render a report from already-collected data.
+    Report {
+        login: String,
+        #[arg(long)]
+        baseline: Option<i32>,
+        #[arg(long)]
+        comparison: Option<i32>,
+        #[arg(long)]
+        ytd: bool,
+        #[arg(long)]
+        exclude_bots: bool,
+        #[arg(long, value_enum, default_value_t = Format::Markdown)]
+        format: Format,
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
+
+    /// Inspect data sources.
+    Sources {
+        #[command(subcommand)]
+        command: SourcesCommand,
+    },
+
+    /// Inspect identity resolution.
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommand,
+    },
+
+    /// Explain a metric's definition, provenance and limitations.
+    Metrics {
+        #[command(subcommand)]
+        command: MetricsCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum SourcesCommand {
+    /// List adapters and their declared capabilities.
+    List {
+        /// Show full capability detail.
+        #[arg(long)]
+        detail: bool,
+    },
+    /// Show what each source provided for a developer.
+    Status { login: String },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommand {
+    /// Show resolved identities and their evidence.
+    Inspect { login: String },
+}
+
+#[derive(Subcommand)]
+enum MetricsCommand {
+    /// List every metric in the catalog.
+    List,
+    /// Explain one metric.
+    Explain { id: String },
+}
+
+#[derive(Copy, Clone, PartialEq, Eq, ValueEnum)]
+enum Format {
+    Table,
+    Markdown,
+    Json,
+    Csv,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "roi=info".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+
+    let cli = Cli::parse();
+    let mut config = Config::load(&cli.config)?;
+    if let Some(db) = &cli.database {
+        config.database = db.clone();
+    }
+
+    match cli.command {
+        Command::Collect { login, years } => {
+            let token = github_token()?;
+            let periods = resolve_collection_periods(&config, &years);
+            let mut store = Store::open(&config.database)?;
+
+            eprintln!("Collecting {login} across {} period(s)", periods.len());
+            let mut collector = collect::Collector::new(&config, &mut store, token, cli.verbose);
+            let (outcomes, progress) = collector.run(&login, &periods).await?;
+
+            eprintln!();
+            for (title, state) in &progress.stages {
+                let line = match state {
+                    StageState::Done { detail } if detail.is_empty() => {
+                        format!("  done     {title}")
+                    }
+                    StageState::Done { detail } => format!("  done     {title}: {detail}"),
+                    StageState::Failed { reason } => format!("  FAILED   {title}: {reason}"),
+                    StageState::Skipped { reason } => format!("  skipped  {title}: {reason}"),
+                    StageState::Running => format!("  running  {title}"),
+                    StageState::Pending => format!("  pending  {title}"),
+                };
+                eprintln!("{line}");
+            }
+
+            let total: usize = outcomes.iter().map(|o| o.events).sum();
+            eprintln!("\n{total} events written to {}", config.database);
+
+            let failed: Vec<_> = outcomes
+                .iter()
+                .filter(|o| !o.coverage.is_comparable())
+                .collect();
+            if !failed.is_empty() {
+                eprintln!("\nSources with incomplete coverage:");
+                for f in failed {
+                    eprintln!(
+                        "  {} ({}): {} — {}",
+                        f.platform.slug(),
+                        f.period.label(),
+                        f.coverage.label(),
+                        f.coverage.detail().unwrap_or("no detail")
+                    );
+                }
+            }
+            Ok(())
+        }
+
+        Command::Compare {
+            login,
+            baseline,
+            comparison,
+            ytd,
+            exclude_bots,
+            format,
+            output,
+        }
+        | Command::Report {
+            login,
+            baseline,
+            comparison,
+            ytd,
+            exclude_bots,
+            format,
+            output,
+        } => {
+            let store = Store::open(&config.database)?;
+            let periods = resolve_period_pair(&config, baseline, comparison, ytd);
+            let developer_id = format!("github:{login}");
+
+            let report =
+                metrics::build_report(&store, &developer_id, &login, periods, exclude_bots)?;
+
+            let rendered = match format {
+                Format::Table => roi_report::markdown::to_summary_table(&report),
+                Format::Markdown => roi_report::to_markdown(&report),
+                Format::Json => report.to_json()?,
+                Format::Csv => roi_report::to_csv(&report),
+            };
+
+            match output {
+                Some(path) => {
+                    std::fs::write(&path, &rendered)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    eprintln!("wrote {}", path.display());
+                }
+                None => println!("{rendered}"),
+            }
+
+            if format == Format::Table {
+                if let Some(w) = &report.period_warning {
+                    eprintln!("\nWarning: {w}");
+                }
+                eprintln!(
+                    "\nThese are counts of observable public activity, not measurements of \
+                     productivity. Run with --format markdown for full methodology."
+                );
+            }
+            Ok(())
+        }
+
+        Command::Sources { command } => match command {
+            SourcesCommand::List { detail } => {
+                let http = roi_sources::HttpClient::new(&config.user_agent)?;
+                let caps = vec![
+                    roi_sources::github::GitHubAdapter::new(
+                        roi_sources::HttpClient::new(&config.user_agent)?,
+                        "",
+                    )
+                    .capabilities(),
+                    roi_sources::crates_io::CratesIoAdapter::new(http).capabilities(),
+                    roi_sources::npm::NpmAdapter::new(roi_sources::HttpClient::new(
+                        &config.user_agent,
+                    )?)
+                    .capabilities(),
+                    roi_sources::pypi::PyPiAdapter::new(roi_sources::HttpClient::new(
+                        &config.user_agent,
+                    )?)
+                    .capabilities(),
+                ];
+
+                for c in caps {
+                    let enabled = if config.enables(c.platform.slug()) {
+                        "enabled"
+                    } else {
+                        "disabled"
+                    };
+                    println!("{} ({enabled})", c.platform.slug());
+                    println!("  auth: {:?}", c.auth);
+                    println!("  history: {:?}", c.historical);
+                    println!("  rate limit: {}", c.rate_limit);
+                    if detail {
+                        println!("  pagination: {}", c.pagination);
+                        println!("  event kinds: {}", c.event_kinds.len());
+                        println!("  completeness:");
+                        for n in &c.completeness_notes {
+                            println!("    - {n}");
+                        }
+                        println!("  attribution:");
+                        for n in &c.attribution_notes {
+                            println!("    - {n}");
+                        }
+                    }
+                    println!();
+                }
+                Ok(())
+            }
+            SourcesCommand::Status { login } => {
+                let store = Store::open(&config.database)?;
+                let developer_id = format!("github:{login}");
+                let mut any = false;
+                for year in [
+                    config.default_baseline - 1,
+                    config.default_baseline,
+                    config.default_comparison,
+                ] {
+                    let period = Period::calendar_year(year);
+                    let rows = store.coverage_summary(&developer_id, period)?;
+                    if rows.is_empty() {
+                        continue;
+                    }
+                    any = true;
+                    println!("{}", period.label());
+                    for (platform, coverage) in rows {
+                        println!(
+                            "  {:<12} {:<24} {}",
+                            platform.slug(),
+                            coverage.label(),
+                            coverage.detail().unwrap_or("")
+                        );
+                    }
+                    println!();
+                }
+                if !any {
+                    println!("No collection recorded for {login}. Run: roi collect {login}");
+                }
+                Ok(())
+            }
+        },
+
+        Command::Identity { command } => match command {
+            IdentityCommand::Inspect { login } => {
+                println!("Configured identity mappings for {login}:\n");
+                let by_platform = config.identity.by_platform();
+                if by_platform.is_empty() {
+                    println!("  (none configured)");
+                } else {
+                    for (platform, accounts) in by_platform {
+                        println!("  {platform}: {}", accounts.join(", "));
+                    }
+                }
+                if !config.identity.also_mine.is_empty() {
+                    println!("\n  Additional owned repositories:");
+                    for r in &config.identity.also_mine {
+                        println!("    {r}");
+                    }
+                }
+                if !config.identity.not_mine.is_empty() {
+                    println!("\n  Disclaimed packages:");
+                    for p in &config.identity.not_mine {
+                        println!("    {p}");
+                    }
+                }
+                println!(
+                    "\nAn account is only counted toward headline metrics when the evidence \
+                     reaches 'strongly supported' or better. Add an entry to [identity] in \
+                     {} to confirm one manually.",
+                    cli.config.display()
+                );
+                Ok(())
+            }
+        },
+
+        Command::Metrics { command } => match command {
+            MetricsCommand::List => {
+                let mut current = None;
+                for m in catalog() {
+                    if current != Some(m.dimension) {
+                        println!("\n{}", m.dimension.title().to_uppercase());
+                        current = Some(m.dimension);
+                    }
+                    let status = if m.implemented {
+                        ""
+                    } else {
+                        "  (not implemented)"
+                    };
+                    println!("  {:<36} {}{status}", m.id, m.title);
+                }
+                println!();
+                Ok(())
+            }
+            MetricsCommand::Explain { id } => {
+                let Some(m) = catalog::find(&id) else {
+                    bail!("unknown metric '{id}'. Run 'roi metrics list' to see all metric ids.");
+                };
+                println!("{}\n", m.title);
+                println!("id:         {}", m.id);
+                println!("dimension:  {}", m.dimension.title());
+                println!("direction:  {:?}", m.direction);
+                println!("implemented: {}", m.implemented);
+                println!("\nDefinition\n  {}", m.definition);
+                println!("\nProvenance\n  {}", m.provenance);
+                println!("\nLimitations\n  {}", m.limitations);
+                println!("\nDimension caveat\n  {}", m.dimension.caveat());
+                Ok(())
+            }
+        },
+    }
+}
+
+/// Read the GitHub token from the environment.
+///
+/// Never accepted as a command-line argument, because arguments are
+/// visible in the process list and shell history.
+fn github_token() -> Result<String> {
+    for var in ["ROI_GITHUB_TOKEN", "GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(v) = std::env::var(var)
+            && !v.trim().is_empty()
+        {
+            return Ok(v);
+        }
+    }
+    bail!(
+        "no GitHub token found. Set ROI_GITHUB_TOKEN (or GITHUB_TOKEN). \
+         GitHub allows only 60 unauthenticated requests per hour, which is not enough to \
+         collect a year of activity.\n\nWith the GitHub CLI installed:\n  \
+         export ROI_GITHUB_TOKEN=$(gh auth token)"
+    )
+}
+
+/// Periods to collect. Defaults to the configured years plus the one before
+/// the baseline, so a historical baseline is available.
+fn resolve_collection_periods(config: &Config, years: &[i32]) -> Vec<Period> {
+    let now = Utc::now();
+    let years: Vec<i32> = if years.is_empty() {
+        vec![
+            config.default_baseline - 1,
+            config.default_baseline,
+            config.default_comparison,
+        ]
+    } else {
+        years.to_vec()
+    };
+
+    years
+        .into_iter()
+        .map(|y| {
+            // A year still in progress is collected only up to today, so a
+            // partial year is never stored as though it were complete.
+            if y == now.year() {
+                Period::year_to_date(y, now)
+            } else {
+                Period::calendar_year(y)
+            }
+        })
+        .collect()
+}
+
+/// Resolve the comparison pair.
+///
+/// Year-to-date alignment is applied automatically when the comparison year
+/// is still running, because comparing a partial year against a full one
+/// would misstate every metric.
+fn resolve_period_pair(
+    config: &Config,
+    baseline: Option<i32>,
+    comparison: Option<i32>,
+    force_ytd: bool,
+) -> PeriodPair {
+    let now = Utc::now();
+    let b = baseline.unwrap_or(config.default_baseline);
+    let c = comparison.unwrap_or(config.default_comparison);
+
+    if force_ytd || c >= now.year() {
+        PeriodPair::year_to_date(b, c, now)
+    } else {
+        PeriodPair::calendar_years(b, c)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_incomplete_comparison_year_forces_year_to_date_alignment() {
+        let config = Config::default();
+        let pair = resolve_period_pair(&config, Some(2025), Some(Utc::now().year()), false);
+        assert_eq!(
+            pair.alignment(),
+            roi_core::period::PeriodAlignment::YearToDate,
+            "a running year must not be compared against a full one"
+        );
+        assert!(pair.mismatch_warning().is_none());
+    }
+
+    #[test]
+    fn two_past_years_compare_as_full_calendar_years() {
+        let config = Config::default();
+        let pair = resolve_period_pair(&config, Some(2023), Some(2024), false);
+        assert_eq!(
+            pair.alignment(),
+            roi_core::period::PeriodAlignment::FullCalendar
+        );
+    }
+
+    #[test]
+    fn ytd_can_be_forced_for_past_years() {
+        let config = Config::default();
+        let pair = resolve_period_pair(&config, Some(2023), Some(2024), true);
+        assert_eq!(
+            pair.alignment(),
+            roi_core::period::PeriodAlignment::YearToDate
+        );
+    }
+
+    #[test]
+    fn collection_defaults_include_a_historical_baseline() {
+        let config = Config::default();
+        let periods = resolve_collection_periods(&config, &[]);
+        assert_eq!(periods.len(), 3, "baseline-1, baseline, comparison");
+        assert_eq!(periods[0].start.year(), config.default_baseline - 1);
+    }
+
+    #[test]
+    fn a_running_year_is_collected_only_to_date() {
+        let config = Config::default();
+        let this_year = Utc::now().year();
+        let periods = resolve_collection_periods(&config, &[this_year]);
+        assert!(
+            periods[0].end <= Utc::now(),
+            "a partial year must not be stored as complete"
+        );
+    }
+
+    #[test]
+    fn explicit_years_override_the_defaults() {
+        let config = Config::default();
+        let periods = resolve_collection_periods(&config, &[2019, 2020]);
+        assert_eq!(periods.len(), 2);
+        assert_eq!(periods[0].start.year(), 2019);
+    }
+}

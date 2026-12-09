@@ -1,0 +1,646 @@
+//! Reading metrics out of storage into a report.
+//!
+//! Shared by the CLI and the web app so a web report is reproducible from
+//! the command line. Every metric reads its coverage from the recorded
+//! source coverage, so a failed collection surfaces as unavailable rather
+//! than as zero.
+
+use anyhow::Result;
+use roi_analysis::{Report, ReportBuilder, associate_releases};
+use roi_core::{Coverage, EventKind, Period, PeriodPair, SourcePlatform};
+use roi_metrics::MetricValue;
+use roi_storage::Store;
+use roi_storage::events::ActorFilter;
+
+/// Build a report from stored events.
+pub fn build_report(
+    store: &Store,
+    developer_id: &str,
+    display_name: &str,
+    periods: PeriodPair,
+    exclude_bots: bool,
+) -> Result<Report> {
+    let filter = if exclude_bots {
+        ActorFilter::ExcludeBots
+    } else {
+        ActorFilter::All
+    };
+
+    let mut builder = ReportBuilder::new(display_name, periods);
+
+    // Coverage recorded at collection time decides whether a zero is real.
+    let gh_cov =
+        |p: Period| coverage_or_unavailable(store, developer_id, SourcePlatform::GitHub, p);
+    let reg_cov = |p: Period| {
+        // A registry metric is only as good as the weakest registry that
+        // contributed to it.
+        let states: Vec<Coverage> = [
+            SourcePlatform::CratesIo,
+            SourcePlatform::Npm,
+            SourcePlatform::PyPI,
+        ]
+        .into_iter()
+        .map(|plat| coverage_or_unavailable(store, developer_id, plat, p))
+        .collect();
+        Coverage::merge(states)
+    };
+
+    // ---- Development activity ------------------------------------------
+    builder = builder.metric(
+        "commits_authored",
+        counted(
+            store,
+            EventKind::CommitAuthored,
+            periods.baseline,
+            filter,
+            gh_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::CommitAuthored,
+            periods.comparison,
+            filter,
+            gh_cov(periods.comparison),
+        )?,
+    );
+
+    builder = builder.metric(
+        "active_days",
+        value_with(
+            store.active_days(periods.baseline, filter)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.active_days(periods.comparison, filter)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    // ---- Delivery and distribution -------------------------------------
+    for (which, period) in [
+        ("baseline", periods.baseline),
+        ("comparison", periods.comparison),
+    ] {
+        let _ = which;
+        let _ = period;
+    }
+
+    let releases_b = logical_releases(store, periods.baseline, filter)?;
+    let releases_c = logical_releases(store, periods.comparison, filter)?;
+
+    builder = builder.metric(
+        "unique_logical_releases",
+        value_with(
+            releases_b.0 as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            releases_c.0 as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+    builder = builder.metric(
+        "distribution_events",
+        value_with(
+            releases_b.1 as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            releases_c.1 as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+    builder = builder.metric(
+        "distribution_channels_used",
+        value_with(
+            releases_b.2 as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            releases_c.2 as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+
+    builder = builder.metric(
+        "package_versions_published",
+        counted(
+            store,
+            EventKind::PackageVersionPublished,
+            periods.baseline,
+            filter,
+            reg_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::PackageVersionPublished,
+            periods.comparison,
+            filter,
+            reg_cov(periods.comparison),
+        )?,
+    );
+    builder = builder.metric(
+        "packages_first_published",
+        counted(
+            store,
+            EventKind::PackageFirstPublished,
+            periods.baseline,
+            filter,
+            reg_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::PackageFirstPublished,
+            periods.comparison,
+            filter,
+            reg_cov(periods.comparison),
+        )?,
+    );
+    builder = builder.metric(
+        "github_releases",
+        counted(
+            store,
+            EventKind::ReleasePublished,
+            periods.baseline,
+            filter,
+            gh_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::ReleasePublished,
+            periods.comparison,
+            filter,
+            gh_cov(periods.comparison),
+        )?,
+    );
+
+    // ---- Repositories created (from repository metadata) ---------------
+    let created_b = store.repositories_created_in(periods.baseline)?.len();
+    let created_c = store.repositories_created_in(periods.comparison)?.len();
+    builder = builder.metric(
+        "repositories_created",
+        value_with(created_b as f64, periods.baseline, gh_cov(periods.baseline)),
+        value_with(
+            created_c as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    // Share of new projects reaching distribution. Only meaningful when
+    // repositories were actually created.
+    builder = builder.metric(
+        "new_project_distribution_rate",
+        rate(
+            releases_b.3 as f64,
+            created_b as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        rate(
+            releases_c.3 as f64,
+            created_c as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+    builder = builder.metric(
+        "projects_reaching_first_release",
+        value_with(
+            releases_b.3 as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            releases_c.3 as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+
+    // Commits per active day, a derived rate.
+    builder = builder.metric(
+        "commits_per_active_day",
+        per_active_day(store, periods.baseline, filter, gh_cov(periods.baseline))?,
+        per_active_day(
+            store,
+            periods.comparison,
+            filter,
+            gh_cov(periods.comparison),
+        )?,
+    );
+
+    // ---- Adoption: downloads are a snapshot, never a period metric -----
+    let downloads = store.latest_cumulative(SourcePlatform::CratesIo, "downloads")?;
+    let download_note = match downloads {
+        Some((total, at)) => format!(
+            "crates.io lifetime downloads across all collected crates stood at {total} when \
+             collected on {}. crates.io exposes no historical per-period series, so this \
+             cannot be attributed to either reporting period.",
+            at.date_naive()
+        ),
+        None => "no download data was collected".to_string(),
+    };
+    builder = builder
+        .metric(
+            "package_downloads_snapshot",
+            MetricValue::unsupported(periods.baseline, download_note.clone()),
+            MetricValue::unsupported(periods.comparison, download_note.clone()),
+        )
+        .limitation(download_note);
+
+    // ---- Source coverage summary ---------------------------------------
+    for platform in [
+        SourcePlatform::GitHub,
+        SourcePlatform::CratesIo,
+        SourcePlatform::Npm,
+        SourcePlatform::PyPI,
+    ] {
+        builder = builder.source_coverage(
+            platform,
+            coverage_or_unavailable(store, developer_id, platform, periods.baseline),
+            coverage_or_unavailable(store, developer_id, platform, periods.comparison),
+        );
+    }
+
+    if exclude_bots {
+        builder = builder.limitation(
+            "Bot-authored activity is excluded from this report. Automated releases and \
+             dependency updates are real engineering output of a configured pipeline, so the \
+             unfiltered view is also legitimate."
+                .to_string(),
+        );
+    }
+
+    Ok(builder.build())
+}
+
+/// Recorded coverage, or unavailable when a source was never attempted.
+///
+/// A source with no coverage row has not been collected, which must never
+/// look like a successful zero.
+fn coverage_or_unavailable(
+    store: &Store,
+    developer_id: &str,
+    platform: SourcePlatform,
+    period: Period,
+) -> Coverage {
+    match store.coverage_for(developer_id, platform, period) {
+        Ok(Some(c)) => c,
+        Ok(None) => Coverage::Unavailable {
+            reason: format!(
+                "{} was not collected for {}",
+                platform.slug(),
+                period.label()
+            ),
+        },
+        Err(e) => Coverage::Unavailable {
+            reason: e.to_string(),
+        },
+    }
+}
+
+/// A counted metric, carrying the source's coverage.
+fn counted(
+    store: &Store,
+    kind: EventKind,
+    period: Period,
+    filter: ActorFilter,
+    coverage: Coverage,
+) -> Result<MetricValue> {
+    let n = store.sum_weight(kind, period, filter)? as f64;
+    Ok(value_with(n, period, coverage))
+}
+
+/// Attach a value to its coverage.
+///
+/// When coverage is not comparable the number is discarded, because a
+/// count derived from a failed collection is not a measurement.
+fn value_with(n: f64, period: Period, coverage: Coverage) -> MetricValue {
+    if !coverage.is_comparable() {
+        return MetricValue {
+            value: None,
+            coverage,
+            period,
+        };
+    }
+    if n == 0.0 {
+        // Zero with good coverage is a real observation.
+        return MetricValue {
+            value: Some(0.0),
+            coverage: if matches!(coverage, Coverage::Complete) {
+                Coverage::ObservedZero
+            } else {
+                coverage
+            },
+            period,
+        };
+    }
+    MetricValue {
+        value: Some(n),
+        coverage,
+        period,
+    }
+}
+
+fn rate(numerator: f64, denominator: f64, period: Period, coverage: Coverage) -> MetricValue {
+    if denominator == 0.0 {
+        // No new projects means the share is undefined, not zero.
+        return MetricValue {
+            value: None,
+            coverage: Coverage::Unsupported {
+                reason: "no repositories were created in this period, so the share reaching \
+                         distribution is undefined"
+                    .into(),
+            },
+            period,
+        };
+    }
+    value_with((numerator / denominator) * 100.0, period, coverage)
+}
+
+fn per_active_day(
+    store: &Store,
+    period: Period,
+    filter: ActorFilter,
+    coverage: Coverage,
+) -> Result<MetricValue> {
+    let commits = store.sum_weight(EventKind::CommitAuthored, period, filter)? as f64;
+    let days = store.active_days(period, filter)? as f64;
+    if days == 0.0 {
+        return Ok(MetricValue {
+            value: None,
+            coverage: Coverage::Unsupported {
+                reason: "no active development days in this period, so commits per active day \
+                         is undefined"
+                    .into(),
+            },
+            period,
+        });
+    }
+    Ok(value_with(commits / days, period, coverage))
+}
+
+/// Logical releases, distribution events, distinct channels, and projects
+/// reaching a first release within a period.
+fn logical_releases(
+    store: &Store,
+    period: Period,
+    filter: ActorFilter,
+) -> Result<(usize, usize, usize, usize)> {
+    let mut events = Vec::new();
+    for kind in [
+        EventKind::ReleasePublished,
+        EventKind::PackageVersionPublished,
+        EventKind::PackageFirstPublished,
+    ] {
+        events.extend(store.events_in_period(kind, period, filter)?);
+    }
+
+    let releases = associate_releases(&events);
+    let distribution_events = events.iter().filter(|e| e.kind.is_distribution()).count();
+
+    let mut channels: Vec<SourcePlatform> = events.iter().map(|e| e.platform).collect();
+    channels.sort();
+    channels.dedup();
+
+    let first_releases = events
+        .iter()
+        .filter(|e| e.kind == EventKind::PackageFirstPublished)
+        .count();
+
+    Ok((
+        releases.len(),
+        distribution_events,
+        channels.len(),
+        first_releases,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{DateTime, TimeZone, Utc};
+    use roi_core::{Actor, Confidence, Event, EventPayload};
+
+    fn at(y: i32, m: u32, d: u32) -> DateTime<Utc> {
+        Utc.with_ymd_and_hms(y, m, d, 12, 0, 0).unwrap()
+    }
+
+    fn store_with_coverage() -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .upsert_developer("github:ducks", Some("ducks"))
+            .unwrap();
+        for p in [Period::calendar_year(2025), Period::calendar_year(2026)] {
+            for plat in [
+                SourcePlatform::GitHub,
+                SourcePlatform::CratesIo,
+                SourcePlatform::Npm,
+            ] {
+                store
+                    .put_coverage("github:ducks", plat, p, &Coverage::Complete)
+                    .unwrap();
+            }
+        }
+        store
+    }
+
+    fn commit(repo: &str, when: DateTime<Utc>, count: u32) -> Event {
+        Event {
+            id: Event::derive_id(
+                SourcePlatform::GitHub,
+                EventKind::CommitAuthored,
+                repo,
+                when,
+            ),
+            schema_version: 1,
+            kind: EventKind::CommitAuthored,
+            occurred_at: when,
+            platform: SourcePlatform::GitHub,
+            source_id: repo.into(),
+            actor: Some(Actor {
+                platform: SourcePlatform::GitHub,
+                login: "ducks".into(),
+                platform_id: None,
+                is_bot: false,
+            }),
+            project: None,
+            payload: EventPayload::Commit {
+                repository: repo.into(),
+                count,
+                repository_total: None,
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![],
+        }
+    }
+
+    #[test]
+    fn builds_a_report_from_stored_events() {
+        let mut store = store_with_coverage();
+        store
+            .put_events(&[
+                commit("ducks/a", at(2025, 6, 1), 1448),
+                commit("ducks/b", at(2026, 6, 1), 8545),
+            ])
+            .unwrap();
+
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            false,
+        )
+        .unwrap();
+
+        let m = report.metric("commits_authored").unwrap();
+        assert_eq!(m.baseline.value, Some(1448.0));
+        assert_eq!(m.comparison.value, Some(8545.0));
+        assert_eq!(m.change, "5.9x");
+    }
+
+    #[test]
+    fn an_uncollected_source_yields_unavailable_not_zero() {
+        // No coverage rows at all.
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_developer("github:ducks", None).unwrap();
+
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            false,
+        )
+        .unwrap();
+
+        let m = report.metric("commits_authored").unwrap();
+        assert!(m.baseline.value.is_none());
+        assert!(matches!(m.baseline.coverage, Coverage::Unavailable { .. }));
+        assert!(!m.is_comparable());
+        assert_eq!(m.change, "n/a");
+    }
+
+    #[test]
+    fn a_collected_source_with_no_activity_yields_observed_zero() {
+        let store = store_with_coverage();
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            false,
+        )
+        .unwrap();
+
+        let m = report.metric("commits_authored").unwrap();
+        assert_eq!(m.baseline.value, Some(0.0));
+        assert_eq!(m.baseline.coverage, Coverage::ObservedZero);
+        assert!(m.is_comparable());
+    }
+
+    #[test]
+    fn downloads_are_always_unsupported_as_a_period_metric() {
+        let store = store_with_coverage();
+        store
+            .put_cumulative_snapshot(
+                SourcePlatform::CratesIo,
+                "jobl",
+                "downloads",
+                557,
+                at(2026, 12, 9),
+            )
+            .unwrap();
+
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            false,
+        )
+        .unwrap();
+
+        let m = report.metric("package_downloads_snapshot").unwrap();
+        assert!(matches!(m.coverage, Coverage::Unsupported { .. }));
+        assert!(m.coverage.detail().unwrap().contains("557"));
+        assert!(m.coverage.detail().unwrap().contains("no historical"));
+    }
+
+    #[test]
+    fn a_zero_denominator_rate_is_undefined_not_zero() {
+        let store = store_with_coverage();
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            false,
+        )
+        .unwrap();
+
+        // No repositories created, so the distribution share is undefined.
+        let m = report.metric("new_project_distribution_rate").unwrap();
+        assert!(m.baseline.value.is_none());
+        assert!(matches!(m.baseline.coverage, Coverage::Unsupported { .. }));
+        assert!(m.baseline.coverage.detail().unwrap().contains("undefined"));
+    }
+
+    #[test]
+    fn excluding_bots_is_disclosed_as_a_limitation() {
+        let store = store_with_coverage();
+        let report = build_report(
+            &store,
+            "github:ducks",
+            "ducks",
+            PeriodPair::calendar_years(2025, 2026),
+            true,
+        )
+        .unwrap();
+        assert!(
+            report
+                .limitations
+                .iter()
+                .any(|l| l.contains("Bot-authored activity is excluded"))
+        );
+    }
+
+    #[test]
+    fn bot_filtering_changes_commit_totals() {
+        let mut store = store_with_coverage();
+        let mut bot_commit = commit("ducks/ci", at(2026, 6, 1), 500);
+        bot_commit.id = "bot-commit".into();
+        bot_commit.actor = Some(Actor {
+            platform: SourcePlatform::GitHub,
+            login: "github-actions[bot]".into(),
+            platform_id: None,
+            is_bot: true,
+        });
+        store
+            .put_events(&[commit("ducks/a", at(2026, 6, 2), 100), bot_commit])
+            .unwrap();
+
+        let pair = PeriodPair::calendar_years(2025, 2026);
+        let all = build_report(&store, "github:ducks", "ducks", pair, false).unwrap();
+        let no_bots = build_report(&store, "github:ducks", "ducks", pair, true).unwrap();
+
+        assert_eq!(
+            all.metric("commits_authored").unwrap().comparison.value,
+            Some(600.0)
+        );
+        assert_eq!(
+            no_bots.metric("commits_authored").unwrap().comparison.value,
+            Some(100.0)
+        );
+    }
+}

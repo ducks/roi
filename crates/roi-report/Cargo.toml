@@ -1,0 +1,16 @@
+[package]
+name = "roi-report"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Report rendering for ROI: Markdown, JSON and CSV"
+
+[dependencies]
+roi-core.workspace = true
+roi-metrics.workspace = true
+roi-analysis.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true

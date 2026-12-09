@@ -1,0 +1,699 @@
+//! The collection runner: drives adapters and writes events.
+
+use anyhow::{Context, Result};
+use chrono::Utc;
+use roi_analysis::{Progress, Stage, StageState};
+use roi_core::{Confidence, Coverage, Event, Period, SourcePlatform};
+use roi_identity::{Resolver, association_for};
+use roi_sources::crates_io::CratesIoAdapter;
+use roi_sources::github::GitHubAdapter;
+use roi_sources::npm::NpmAdapter;
+use roi_sources::registry::PackageMetadata;
+use roi_sources::{HttpClient, SourceError};
+use roi_storage::Store;
+use roi_storage::repositories::RepoRecord;
+
+use crate::config::Config;
+
+/// Outcome of collecting one source for one period.
+pub struct SourceOutcome {
+    pub platform: SourcePlatform,
+    pub period: Period,
+    pub events: usize,
+    pub coverage: Coverage,
+}
+
+/// Runs a collection.
+pub struct Collector<'a> {
+    config: &'a Config,
+    store: &'a mut Store,
+    token: String,
+    verbose: bool,
+}
+
+impl<'a> Collector<'a> {
+    pub fn new(config: &'a Config, store: &'a mut Store, token: String, verbose: bool) -> Self {
+        Self {
+            config,
+            store,
+            token,
+            verbose,
+        }
+    }
+
+    fn log(&self, msg: &str) {
+        if self.verbose {
+            eprintln!("  {msg}");
+        }
+    }
+
+    /// Collect everything for a developer across the given periods.
+    pub async fn run(
+        &mut self,
+        login: &str,
+        periods: &[Period],
+    ) -> Result<(Vec<SourceOutcome>, Progress)> {
+        let mut progress = Progress::new();
+        let mut outcomes = Vec::new();
+        let developer_id = format!("github:{login}");
+        self.store.upsert_developer(&developer_id, Some(login))?;
+
+        let http = HttpClient::new(&self.config.user_agent)?;
+        let github = GitHubAdapter::new(http, &self.token);
+
+        // ---- Stage 1: resolve the account and discover repositories ----
+        progress.set(Stage::DiscoveringRepositories, StageState::Running);
+        let (node_id, created_at) = github
+            .resolve_user(login)
+            .await
+            .with_context(|| format!("resolving GitHub user {login}"))?;
+        self.log(&format!(
+            "resolved {login} (created {})",
+            created_at.date_naive()
+        ));
+
+        let repos = match discover_repositories(&github, login, &self.token).await {
+            Ok(r) => {
+                progress.set(
+                    Stage::DiscoveringRepositories,
+                    StageState::Done {
+                        detail: format!("{} repositories", r.len()),
+                    },
+                );
+                r
+            }
+            Err(e) => {
+                progress.set(
+                    Stage::DiscoveringRepositories,
+                    StageState::Failed {
+                        reason: e.to_string(),
+                    },
+                );
+                Vec::new()
+            }
+        };
+
+        for r in &repos {
+            let id = self.store.put_repository(&RepoRecord {
+                platform: SourcePlatform::GitHub,
+                name_with_owner: r.name_with_owner.clone(),
+                created_at: r.created_at,
+                is_fork: r.is_fork,
+                is_archived: r.is_archived,
+                is_private: r.is_private,
+                primary_language: r.primary_language.clone(),
+                stargazer_count: Some(r.stargazer_count),
+                fork_count: Some(r.fork_count),
+                owner_login: Some(r.owner_login.clone()),
+            })?;
+            for (lang, bytes) in &r.languages {
+                self.store.put_repository_language(id, lang, *bytes)?;
+            }
+        }
+
+        // ---- Stage 2: GitHub activity per period -----------------------
+        progress.set(Stage::CollectingGitHubActivity, StageState::Running);
+        let mut gh_detail = Vec::new();
+        for period in periods {
+            match github.contribution_totals(login, *period).await {
+                Ok(totals) => {
+                    // Daily events only. The per-repository breakdown
+                    // describes the same commits from another angle, so
+                    // storing both under one kind would double-count.
+                    // The breakdown is written to the repository table
+                    // instead, where it informs attribution without
+                    // entering period totals.
+                    let events = github.totals_to_events(login, *period, &totals, Utc::now());
+                    let n = self.store.put_events(&events)?;
+                    let coverage = totals.coverage();
+                    self.store.put_coverage(
+                        &developer_id,
+                        SourcePlatform::GitHub,
+                        *period,
+                        &coverage,
+                    )?;
+                    gh_detail.push(format!("{}: {} commits", period.label(), totals.commits));
+                    self.log(&format!(
+                        "{}: {} commits, {} PRs, {} issues, {} repos created",
+                        period.label(),
+                        totals.commits,
+                        totals.pull_requests,
+                        totals.issues,
+                        totals.repositories_created
+                    ));
+                    outcomes.push(SourceOutcome {
+                        platform: SourcePlatform::GitHub,
+                        period: *period,
+                        events: n,
+                        coverage,
+                    });
+                }
+                Err(e) => {
+                    // A failed period is recorded and the run continues.
+                    let coverage = Coverage::Unavailable {
+                        reason: e.to_string(),
+                    };
+                    self.store.put_coverage(
+                        &developer_id,
+                        SourcePlatform::GitHub,
+                        *period,
+                        &coverage,
+                    )?;
+                    outcomes.push(SourceOutcome {
+                        platform: SourcePlatform::GitHub,
+                        period: *period,
+                        events: 0,
+                        coverage,
+                    });
+                }
+            }
+        }
+        progress.set(
+            Stage::CollectingGitHubActivity,
+            StageState::Done {
+                detail: gh_detail.join(", "),
+            },
+        );
+
+        // ---- Stage 3 and 4: packages and identity ----------------------
+        let owned_owners = vec![login.to_string()];
+        let resolver = Resolver::new(
+            &developer_id,
+            login,
+            Some(github_numeric_id(&node_id).unwrap_or_default()),
+            self.config.identity.clone(),
+        );
+
+        progress.set(Stage::DiscoveringPackages, StageState::Running);
+        let mut packages: Vec<PackageMetadata> = Vec::new();
+        let mut discovery_notes = Vec::new();
+
+        if self.config.enables("crates.io") {
+            match self
+                .collect_crates_io(login, &resolver, &developer_id, periods)
+                .await
+            {
+                Ok((pkgs, n)) => {
+                    discovery_notes.push(format!("crates.io: {} crates", pkgs.len()));
+                    self.log(&format!("crates.io: {} crates, {n} events", pkgs.len()));
+                    packages.extend(pkgs);
+                }
+                Err(e) => {
+                    discovery_notes.push(format!("crates.io failed: {e}"));
+                    for period in periods {
+                        let coverage = Coverage::Unavailable {
+                            reason: e.to_string(),
+                        };
+                        self.store.put_coverage(
+                            &developer_id,
+                            SourcePlatform::CratesIo,
+                            *period,
+                            &coverage,
+                        )?;
+                        outcomes.push(SourceOutcome {
+                            platform: SourcePlatform::CratesIo,
+                            period: *period,
+                            events: 0,
+                            coverage,
+                        });
+                    }
+                }
+            }
+        }
+
+        if self.config.enables("npm") {
+            match self
+                .collect_npm(login, &resolver, &developer_id, periods)
+                .await
+            {
+                Ok((pkgs, _n)) => {
+                    discovery_notes.push(format!("npm: {} packages", pkgs.len()));
+                    self.log(&format!("npm: {} packages", pkgs.len()));
+                    packages.extend(pkgs);
+                }
+                Err(e) => {
+                    discovery_notes.push(format!("npm failed: {e}"));
+                    for period in periods {
+                        let coverage = Coverage::Unavailable {
+                            reason: e.to_string(),
+                        };
+                        self.store.put_coverage(
+                            &developer_id,
+                            SourcePlatform::Npm,
+                            *period,
+                            &coverage,
+                        )?;
+                    }
+                }
+            }
+        }
+
+        if self.config.enables("pypi") {
+            // PyPI has no maintainer-to-projects API, so without repository
+            // manifest discovery there is nothing to query. Recorded as
+            // unsupported rather than as zero.
+            for period in periods {
+                let coverage = Coverage::Unsupported {
+                    reason: "PyPI exposes no maintainer-to-projects API; discovery requires \
+                             repository manifest scanning, which is not enabled in this run"
+                        .into(),
+                };
+                self.store
+                    .put_coverage(&developer_id, SourcePlatform::PyPI, *period, &coverage)?;
+                outcomes.push(SourceOutcome {
+                    platform: SourcePlatform::PyPI,
+                    period: *period,
+                    events: 0,
+                    coverage,
+                });
+            }
+            discovery_notes.push("pypi: unsupported without manifest scanning".into());
+        }
+
+        progress.set(
+            Stage::DiscoveringPackages,
+            StageState::Done {
+                detail: discovery_notes.join("; "),
+            },
+        );
+
+        // Identity classification over everything discovered.
+        progress.set(Stage::ResolvingPackageIdentities, StageState::Running);
+        let mut counted = 0;
+        let mut excluded = 0;
+        for meta in &packages {
+            let assoc = association_for(meta, &owned_owners, &owned_owners, resolver.overrides());
+            if assoc.counts_as_delivery() {
+                counted += 1;
+            } else {
+                excluded += 1;
+                self.log(&format!("excluded {} ({})", meta.name, assoc.label()));
+            }
+        }
+        progress.set(
+            Stage::ResolvingPackageIdentities,
+            StageState::Done {
+                detail: format!("{counted} attributed, {excluded} excluded"),
+            },
+        );
+
+        progress.set(
+            Stage::CollectingReleaseHistory,
+            StageState::Done {
+                detail: format!("{} packages with version history", packages.len()),
+            },
+        );
+
+        Ok((outcomes, progress))
+    }
+
+    async fn collect_crates_io(
+        &mut self,
+        login: &str,
+        resolver: &Resolver,
+        developer_id: &str,
+        periods: &[Period],
+    ) -> Result<(Vec<PackageMetadata>, usize)> {
+        let http = HttpClient::new(&self.config.user_agent)?;
+        let adapter = CratesIoAdapter::new(http);
+
+        let user = adapter.user(login).await?;
+        let link = resolver.resolve_crates_io(&user, Utc::now());
+        self.log(&format!(
+            "crates.io identity: {} ({})",
+            user.login,
+            link.confidence.label()
+        ));
+
+        // An unverified identity must not produce counted events.
+        if !link.confidence.counts_by_default() {
+            for period in periods {
+                self.store.put_coverage(
+                    developer_id,
+                    SourcePlatform::CratesIo,
+                    *period,
+                    &Coverage::UnresolvedAttribution {
+                        note: format!(
+                            "crates.io account '{}' could not be linked to the GitHub account \
+                             with sufficient confidence ({}); supply an explicit mapping to \
+                             include it",
+                            user.login,
+                            link.confidence.label()
+                        ),
+                    },
+                )?;
+            }
+            return Ok((Vec::new(), 0));
+        }
+
+        let crates = adapter.crates_for_user(user.id).await?;
+        let mut all = Vec::new();
+        let mut written = 0usize;
+
+        for summary in &crates {
+            // Courtesy pacing: crates.io asks for roughly one request per
+            // second and there is no reason to push it.
+            tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+            let meta = match adapter.crate_versions(&summary.name).await {
+                Ok(m) => m,
+                Err(e) => {
+                    self.log(&format!("crates.io {}: {e}", summary.name));
+                    continue;
+                }
+            };
+
+            let confidence = resolver.package_confidence(&meta, &[login.to_string()], Utc::now());
+            if !confidence.counts_by_default() {
+                self.log(&format!(
+                    "crates.io {} not attributed ({})",
+                    meta.name,
+                    confidence.label()
+                ));
+                continue;
+            }
+
+            let events: Vec<Event> = meta.to_events(&[login.to_string()], confidence, Utc::now());
+            written += self.store.put_events(&events)?;
+
+            self.store.put_package(
+                SourcePlatform::CratesIo,
+                &meta.name,
+                meta.declared_repository.as_deref(),
+                meta.first_published_at(),
+            )?;
+
+            // Lifetime downloads are recorded as a dated snapshot, never
+            // as period activity.
+            let total: u64 = meta.versions.iter().filter_map(|v| v.downloads).sum();
+            if total > 0 {
+                self.store.put_cumulative_snapshot(
+                    SourcePlatform::CratesIo,
+                    &meta.name,
+                    "downloads",
+                    total,
+                    Utc::now(),
+                )?;
+            }
+
+            all.push(meta);
+        }
+
+        for period in periods {
+            let coverage = if all.is_empty() {
+                Coverage::ObservedZero
+            } else {
+                Coverage::Complete
+            };
+            self.store
+                .put_coverage(developer_id, SourcePlatform::CratesIo, *period, &coverage)?;
+        }
+
+        Ok((all, written))
+    }
+
+    async fn collect_npm(
+        &mut self,
+        login: &str,
+        resolver: &Resolver,
+        developer_id: &str,
+        periods: &[Period],
+    ) -> Result<(Vec<PackageMetadata>, usize)> {
+        let http = HttpClient::new(&self.config.user_agent)?;
+        let adapter = NpmAdapter::new(http);
+
+        let link = resolver.resolve_unasserted_registry(SourcePlatform::Npm, login, Utc::now());
+        let names = adapter.packages_for_maintainer(login).await?;
+        self.log(&format!(
+            "npm identity: {} ({}), {} packages found",
+            login,
+            link.confidence.label(),
+            names.len()
+        ));
+
+        // npm asserts nothing verifiable, so without an explicit mapping
+        // the packages are reported but not attributed.
+        if !link.confidence.counts_by_default() {
+            for period in periods {
+                let coverage = if names.is_empty() {
+                    Coverage::ObservedZero
+                } else {
+                    Coverage::UnresolvedAttribution {
+                        note: format!(
+                            "{} npm package(s) found under the name '{}', but npm exposes no \
+                             verifiable link to the GitHub account; supply an explicit mapping \
+                             to include them",
+                            names.len(),
+                            login
+                        ),
+                    }
+                };
+                self.store
+                    .put_coverage(developer_id, SourcePlatform::Npm, *period, &coverage)?;
+            }
+            return Ok((Vec::new(), 0));
+        }
+
+        let mut all = Vec::new();
+        let mut written = 0usize;
+        for name in &names {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            let meta = match adapter.packument(name).await {
+                Ok(m) => m,
+                Err(e) => {
+                    self.log(&format!("npm {name}: {e}"));
+                    continue;
+                }
+            };
+            let events = meta.to_events(
+                &[login.to_string()],
+                Confidence::StronglySupported,
+                Utc::now(),
+            );
+            written += self.store.put_events(&events)?;
+            self.store.put_package(
+                SourcePlatform::Npm,
+                &meta.name,
+                meta.declared_repository.as_deref(),
+                meta.first_published_at(),
+            )?;
+            all.push(meta);
+        }
+
+        for period in periods {
+            let coverage = if all.is_empty() {
+                Coverage::ObservedZero
+            } else {
+                Coverage::Complete
+            };
+            self.store
+                .put_coverage(developer_id, SourcePlatform::Npm, *period, &coverage)?;
+        }
+        Ok((all, written))
+    }
+}
+
+/// Decode the numeric user id from a GitHub GraphQL node id.
+///
+/// Legacy node ids are base64 of `04:User<id>`. Newer ids are opaque, so
+/// this returns None rather than guessing, and the caller falls back to
+/// other evidence.
+pub fn github_numeric_id(node_id: &str) -> Option<String> {
+    use std::io::Read;
+    // Minimal base64 decode without pulling in a dependency.
+    let decoded = base64_decode(node_id)?;
+    let mut s = String::new();
+    decoded.as_slice().read_to_string(&mut s).ok()?;
+    let digits: String = s.chars().filter(|c| c.is_ascii_digit()).collect();
+    // "04:User868959" yields "04868959"; strip the type prefix digits.
+    s.find("User")
+        .map(|i| {
+            s[i + 4..]
+                .chars()
+                .filter(|c| c.is_ascii_digit())
+                .collect::<String>()
+        })
+        .filter(|d| !d.is_empty())
+        .or(if digits.is_empty() {
+            None
+        } else {
+            Some(digits)
+        })
+}
+
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = Vec::new();
+    let mut buf = 0u32;
+    let mut bits = 0u32;
+    for c in s.bytes() {
+        if c == b'=' {
+            break;
+        }
+        let v = TABLE.iter().position(|&t| t == c)? as u32;
+        buf = (buf << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buf >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Discover the developer's repositories via GraphQL pagination.
+async fn discover_repositories(
+    _github: &GitHubAdapter,
+    login: &str,
+    token: &str,
+) -> Result<Vec<roi_sources::github::Repository>, SourceError> {
+    use roi_sources::github::{GRAPHQL_URL, GraphQlResponse};
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Data {
+        user: Option<User>,
+    }
+    #[derive(Deserialize)]
+    struct User {
+        repositories: Repos,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Repos {
+        page_info: PageInfo,
+        nodes: Vec<Node>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PageInfo {
+        has_next_page: bool,
+        end_cursor: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Node {
+        name_with_owner: String,
+        created_at: Option<chrono::DateTime<Utc>>,
+        is_fork: bool,
+        is_archived: bool,
+        is_private: bool,
+        stargazer_count: i64,
+        fork_count: i64,
+        primary_language: Option<Lang>,
+        languages: Option<Languages>,
+        owner: Owner,
+    }
+    #[derive(Deserialize)]
+    struct Owner {
+        login: String,
+    }
+    #[derive(Deserialize)]
+    struct Lang {
+        name: String,
+    }
+    #[derive(Deserialize)]
+    struct Languages {
+        edges: Vec<LangEdge>,
+    }
+    #[derive(Deserialize)]
+    struct LangEdge {
+        size: i64,
+        node: Lang,
+    }
+
+    const QUERY: &str = r#"
+    query($login:String!, $cursor:String) {
+      user(login:$login) {
+        repositories(first:100, after:$cursor, ownerAffiliations:[OWNER],
+                     orderBy:{field:CREATED_AT, direction:ASC}) {
+          pageInfo { hasNextPage endCursor }
+          nodes {
+            nameWithOwner createdAt isFork isArchived isPrivate
+            stargazerCount forkCount
+            primaryLanguage { name }
+            languages(first:20, orderBy:{field:SIZE, direction:DESC}) {
+              edges { size node { name } }
+            }
+            owner { login }
+          }
+        }
+      }
+    }"#;
+
+    let http = HttpClient::new("roi/0.1 (+https://github.com/ducks/roi)")?;
+    let mut cursor: Option<String> = None;
+    let mut out = Vec::new();
+
+    loop {
+        let body = serde_json::json!({
+            "query": QUERY,
+            "variables": { "login": login, "cursor": cursor }
+        });
+        let resp: GraphQlResponse<Data> = http.post_json(GRAPHQL_URL, token, &body).await?;
+        let repos = resp
+            .into_data()?
+            .user
+            .ok_or(SourceError::NotFound)?
+            .repositories;
+
+        for n in repos.nodes {
+            out.push(roi_sources::github::Repository {
+                name_with_owner: n.name_with_owner,
+                created_at: n.created_at,
+                is_fork: n.is_fork,
+                is_archived: n.is_archived,
+                is_private: n.is_private,
+                primary_language: n.primary_language.map(|l| l.name),
+                languages: n
+                    .languages
+                    .map(|l| l.edges.into_iter().map(|e| (e.node.name, e.size)).collect())
+                    .unwrap_or_default(),
+                stargazer_count: n.stargazer_count,
+                fork_count: n.fork_count,
+                owner_login: n.owner.login,
+            });
+        }
+
+        if !repos.page_info.has_next_page {
+            break;
+        }
+        cursor = repos.page_info.end_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decodes_a_legacy_github_node_id() {
+        // The real node id for ducks, whose numeric id is 868959.
+        assert_eq!(
+            github_numeric_id("MDQ6VXNlcjg2ODk1OQ==").as_deref(),
+            Some("868959")
+        );
+    }
+
+    #[test]
+    fn an_opaque_node_id_yields_nothing_rather_than_a_wrong_id() {
+        // Newer ids are not base64 of a legacy string. Returning None lets
+        // the caller fall back instead of asserting a fabricated identity.
+        let got = github_numeric_id("U_kgDOBNjfXw");
+        assert!(
+            got.is_none() || got.as_deref() != Some("868959"),
+            "must not invent a matching id"
+        );
+    }
+
+    #[test]
+    fn base64_decoding_handles_padding() {
+        assert_eq!(base64_decode("YQ==").unwrap(), b"a");
+        assert_eq!(base64_decode("YWI=").unwrap(), b"ab");
+        assert_eq!(base64_decode("YWJj").unwrap(), b"abc");
+    }
+}

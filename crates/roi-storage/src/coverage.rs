@@ -45,6 +45,12 @@ impl Store {
     /// `None` means no run has attempted this source and period. That is
     /// itself distinct from a recorded failure, and callers must treat it
     /// as unavailable rather than as zero.
+    ///
+    /// Matches an exact window first, then any collected window that fully
+    /// contains the requested one. Collecting all of 2025 does cover
+    /// January to December 9 of 2025, so a report asking for the shorter
+    /// window should not be told the data is missing. The narrowest
+    /// containing window wins, since it is the most specific evidence.
     pub fn coverage_for(
         &self,
         developer_id: &str,
@@ -56,7 +62,9 @@ impl Store {
             .query_row(
                 "SELECT state, detail FROM source_coverage
                  WHERE developer_id = ?1 AND platform = ?2
-                   AND period_start = ?3 AND period_end = ?4",
+                   AND period_start <= ?3 AND period_end >= ?4
+                 ORDER BY (julianday(period_end) - julianday(period_start)) ASC
+                 LIMIT 1",
                 params![
                     developer_id,
                     platform.slug(),
@@ -126,6 +134,7 @@ fn rebuild_coverage(state: &str, detail: Option<String>) -> Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     #[test]
     fn coverage_round_trips_with_its_detail() {
@@ -187,6 +196,93 @@ mod tests {
 
         assert!(npm.is_comparable());
         assert!(!pypi.is_comparable());
+    }
+
+    #[test]
+    fn a_wider_collected_window_covers_a_narrower_query() {
+        // Collection stores the full 2025 calendar year. A year-to-date
+        // report asking for Jan 1 to Dec 9 2025 is inside that window, so
+        // the data is present and must not read as missing.
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_developer("d", None).unwrap();
+        store
+            .put_coverage(
+                "d",
+                SourcePlatform::GitHub,
+                Period::calendar_year(2025),
+                &Coverage::Complete,
+            )
+            .unwrap();
+
+        let ytd = Period::year_to_date(
+            2025,
+            chrono::Utc.with_ymd_and_hms(2025, 12, 9, 0, 0, 0).unwrap(),
+        );
+        assert_eq!(
+            store
+                .coverage_for("d", SourcePlatform::GitHub, ytd)
+                .unwrap(),
+            Some(Coverage::Complete)
+        );
+    }
+
+    #[test]
+    fn a_narrower_collected_window_does_not_cover_a_wider_query() {
+        // Collecting only part of 2026 cannot vouch for the whole year.
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_developer("d", None).unwrap();
+        let partial = Period::year_to_date(
+            2026,
+            chrono::Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
+        );
+        store
+            .put_coverage("d", SourcePlatform::GitHub, partial, &Coverage::Complete)
+            .unwrap();
+
+        assert!(
+            store
+                .coverage_for("d", SourcePlatform::GitHub, Period::calendar_year(2026))
+                .unwrap()
+                .is_none(),
+            "a partial collection must not vouch for the full year"
+        );
+    }
+
+    #[test]
+    fn the_narrowest_containing_window_is_preferred() {
+        let store = Store::open_in_memory().unwrap();
+        store.upsert_developer("d", None).unwrap();
+        let query = Period::year_to_date(
+            2026,
+            chrono::Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
+        );
+        // A wide window says complete; a narrow one says partial. The
+        // narrow one is the more specific evidence about this query.
+        store
+            .put_coverage(
+                "d",
+                SourcePlatform::GitHub,
+                Period::calendar_year(2026),
+                &Coverage::Complete,
+            )
+            .unwrap();
+        store
+            .put_coverage(
+                "d",
+                SourcePlatform::GitHub,
+                query,
+                &Coverage::Partial {
+                    note: "capped".into(),
+                },
+            )
+            .unwrap();
+
+        assert!(matches!(
+            store
+                .coverage_for("d", SourcePlatform::GitHub, query)
+                .unwrap(),
+            Some(Coverage::Partial { .. })
+        ));
     }
 
     #[test]

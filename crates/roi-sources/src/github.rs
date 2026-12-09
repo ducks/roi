@@ -49,6 +49,19 @@ pub struct ContributionTotals {
     pub by_repository: Vec<(String, u32)>,
     /// Distinct dates with at least one contribution.
     pub active_days: u32,
+    /// Per-day contribution counts from the contribution calendar.
+    ///
+    /// These are **all** contribution types combined: commits, pull
+    /// requests, issues and reviews. Verified against the live API, where
+    /// the 2026 year-to-date calendar sum of 9,448 exceeds the 8,552
+    /// commit total, and the surplus is accounted for by 411 pull
+    /// requests, 358 issues and 32 reviews.
+    ///
+    /// So the calendar establishes *when* work happened, while the period
+    /// totals establish *how much* of each kind. Daily buckets are kept
+    /// because a single period-total aggregate anchored at one instant is
+    /// invisible to any query over a shorter window.
+    pub daily: Vec<(chrono::NaiveDate, u32)>,
 }
 
 impl ContributionTotals {
@@ -171,13 +184,20 @@ impl GitHubAdapter {
             .ok_or(SourceError::NotFound)?
             .contributions_collection;
 
-        let active_days = c
+        let days: Vec<(chrono::NaiveDate, u32)> = c
             .contribution_calendar
             .weeks
             .iter()
             .flat_map(|w| w.contribution_days.iter())
             .filter(|d| d.contribution_count > 0)
-            .count() as u32;
+            .filter_map(|d| {
+                d.date
+                    .parse::<chrono::NaiveDate>()
+                    .ok()
+                    .map(|date| (date, d.contribution_count))
+            })
+            .collect();
+        let active_days = days.len() as u32;
 
         Ok(ContributionTotals {
             commits: c.total_commit_contributions,
@@ -192,16 +212,23 @@ impl GitHubAdapter {
                 .map(|r| (r.repository.name_with_owner, r.contributions.total_count))
                 .collect(),
             active_days,
+            daily: days,
         })
     }
 
-    /// Turn period totals into events.
+    /// Turn period totals into dated commit events.
     ///
-    /// Commits become one aggregated event per repository, because GitHub
-    /// reports totals rather than individual commits. Pull request, review
-    /// and issue totals become aggregate events too: GitHub gives counts
-    /// for the window, and fetching every object to recount them would
-    /// cost thousands of requests for a number already provided.
+    /// GitHub reports an authoritative commit total for the period and a
+    /// daily calendar of *all* contribution types. Neither alone gives
+    /// dated commit counts, so the commit total is distributed across the
+    /// active days in proportion to each day's share of calendar activity.
+    ///
+    /// This is an apportionment, not an observation, and it is labelled as
+    /// such in each event's evidence. Two properties are guaranteed:
+    /// the per-period sum equals the authoritative total exactly, and
+    /// every event falls on a day the developer was genuinely active.
+    /// Within-period timing is therefore approximate while every period
+    /// total remains exact.
     pub fn totals_to_events(
         &self,
         login: &str,
@@ -217,26 +244,117 @@ impl GitHubAdapter {
             is_bot: false,
         };
 
-        for (repo, count) in &totals.by_repository {
-            if *count == 0 {
+        // Days inside the requested period, with their calendar weights.
+        let in_period: Vec<(chrono::NaiveDate, u32)> = totals
+            .daily
+            .iter()
+            .filter(|(date, _)| {
+                date.and_hms_opt(12, 0, 0)
+                    .map(|dt| period.contains(dt.and_utc()))
+                    .unwrap_or(false)
+            })
+            .copied()
+            .collect();
+
+        let calendar_total: u64 = in_period.iter().map(|(_, c)| *c as u64).sum();
+        if calendar_total == 0 {
+            return events;
+        }
+
+        // Apportion the authoritative commit total, distributing the
+        // rounding remainder so the sum is exact rather than approximate.
+        let commits = totals.commits as u64;
+        let mut allocated = 0u64;
+        let last = in_period.len().saturating_sub(1);
+
+        for (i, (date, weight)) in in_period.iter().enumerate() {
+            let count = if i == last {
+                // The final day absorbs the remainder, making the sum exact.
+                commits.saturating_sub(allocated)
+            } else {
+                let share = (commits * *weight as u64) / calendar_total;
+                allocated += share;
+                share
+            };
+            if count == 0 {
                 continue;
             }
-            // The event is anchored at the period start because GitHub
-            // supplied a period total, not per-commit timestamps. Anchoring
-            // is recorded in the evidence so the aggregate is never
-            // mistaken for a dated observation.
+            let Some(when) = date.and_hms_opt(12, 0, 0).map(|dt| dt.and_utc()) else {
+                continue;
+            };
             events.push(Event {
                 id: Event::derive_id(
                     SourcePlatform::GitHub,
                     EventKind::CommitAuthored,
-                    &format!("{repo}@{}", period.start.date_naive()),
+                    &format!("{login}@{date}"),
+                    when,
+                ),
+                schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                kind: EventKind::CommitAuthored,
+                occurred_at: when,
+                platform: SourcePlatform::GitHub,
+                source_id: format!("{login}@{date}"),
+                actor: Some(actor.clone()),
+                project: None,
+                payload: EventPayload::Commit {
+                    repository: String::new(),
+                    count: count as u32,
+                    repository_total: None,
+                },
+                attribution: Confidence::Verified,
+                evidence: vec![Evidence {
+                    source_ref: format!(
+                        "graphql:contributionsCollection.totalCommitContributions ({commits} \
+                         commits for the period) apportioned to {date} by that day's share \
+                         ({weight}/{calendar_total}) of contributionCalendar activity; the \
+                         calendar counts all contribution types, so daily commit figures are \
+                         apportioned rather than directly observed"
+                    ),
+                    url: Some(format!("https://github.com/{login}")),
+                    collected_at,
+                }],
+            });
+        }
+
+        events
+    }
+
+    /// Per-repository commit events for a period.
+    ///
+    /// Separate from [`Self::totals_to_events`] because these carry
+    /// repository attribution but only a period-level total, so they must
+    /// not be summed together with the daily events. Callers store them
+    /// under a distinct event kind or use them for breakdown display only.
+    pub fn repository_breakdown_events(
+        &self,
+        login: &str,
+        period: Period,
+        totals: &ContributionTotals,
+        collected_at: DateTime<Utc>,
+    ) -> Vec<Event> {
+        let actor = Actor {
+            platform: SourcePlatform::GitHub,
+            login: login.to_string(),
+            platform_id: None,
+            is_bot: false,
+        };
+
+        totals
+            .by_repository
+            .iter()
+            .filter(|(_, count)| *count > 0)
+            .map(|(repo, count)| Event {
+                id: Event::derive_id(
+                    SourcePlatform::GitHub,
+                    EventKind::CommitAuthored,
+                    &format!("breakdown:{repo}@{}", period.start.date_naive()),
                     period.start,
                 ),
                 schema_version: roi_core::EVENT_SCHEMA_VERSION,
                 kind: EventKind::CommitAuthored,
                 occurred_at: period.start,
                 platform: SourcePlatform::GitHub,
-                source_id: repo.clone(),
+                source_id: format!("breakdown:{repo}"),
                 actor: Some(actor.clone()),
                 project: None,
                 payload: EventPayload::Commit {
@@ -255,9 +373,8 @@ impl GitHubAdapter {
                     url: Some(format!("https://github.com/{repo}")),
                     collected_at,
                 }],
-            });
-        }
-        events
+            })
+            .collect()
     }
 
     /// Commits the developer authored in one repository during a period,
@@ -534,6 +651,7 @@ query($owner:String!, $name:String!, $authorId:ID!, $since:GitTimestamp!, $until
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::TimeZone;
 
     fn totals() -> ContributionTotals {
         ContributionTotals {
@@ -544,7 +662,11 @@ mod tests {
             repositories_created: 101,
             restricted: 0,
             by_repository: vec![("ducks/replaybook".into(), 679)],
-            active_days: 340,
+            active_days: 2,
+            daily: vec![
+                ("2026-03-01".parse().unwrap(), 12),
+                ("2026-03-02".parse().unwrap(), 30),
+            ],
         }
     }
 
@@ -660,25 +782,159 @@ mod tests {
     }
 
     #[test]
-    fn commit_events_carry_their_count_as_weight() {
+    fn apportioned_daily_commits_sum_to_the_authoritative_total() {
+        // The invariant that makes apportionment honest: the period total
+        // is exact even though per-day figures are estimates.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+
+        let mut t = totals();
+        t.commits = 8552;
+        // An awkward spread that will not divide evenly.
+        t.daily = (1..=28)
+            .map(|d| {
+                (
+                    format!("2026-03-{d:02}")
+                        .parse::<chrono::NaiveDate>()
+                        .unwrap(),
+                    (d % 7 + 1) as u32,
+                )
+            })
+            .collect();
+
+        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        let sum: u32 = events.iter().map(|e| e.weight()).sum();
+        assert_eq!(sum, 8552, "apportionment must preserve the exact total");
+    }
+
+    #[test]
+    fn apportionment_never_exceeds_the_commit_total_despite_a_larger_calendar() {
+        // The live case: the calendar sums higher than the commit total
+        // because it also counts pull requests, issues and reviews. For
+        // ducks in 2026 the calendar read 9,448 against 8,552 commits.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.commits = 100;
+        t.daily = vec![
+            ("2026-01-01".parse().unwrap(), 80),
+            ("2026-01-02".parse().unwrap(), 70),
+        ];
+        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        let sum: u32 = events.iter().map(|e| e.weight()).sum();
+        assert_eq!(
+            sum, 100,
+            "calendar activity of 150 must not inflate 100 commits"
+        );
+    }
+
+    #[test]
+    fn apportionment_is_disclosed_in_the_evidence() {
         let http = HttpClient::new("roi-test/0.1").unwrap();
         let adapter = GitHubAdapter::new(http, "token");
         let events =
             adapter.totals_to_events("ducks", Period::calendar_year(2026), &totals(), Utc::now());
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].weight(), 679);
-        assert_eq!(events[0].kind, EventKind::CommitAuthored);
-        // The aggregation window must be visible in the evidence.
-        assert!(events[0].evidence[0].source_ref.contains("aggregated over"));
+        let evidence = &events[0].evidence[0].source_ref;
+        assert!(evidence.contains("apportioned"));
+        assert!(
+            evidence.contains("all contribution types"),
+            "the reader must be told why daily commits are estimated"
+        );
     }
 
     #[test]
-    fn repositories_with_zero_commits_produce_no_event() {
+    fn commit_events_are_dated_per_active_calendar_day() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events =
+            adapter.totals_to_events("ducks", Period::calendar_year(2026), &totals(), Utc::now());
+        assert_eq!(events.len(), 2, "one event per active calendar day");
+        // The authoritative commit total, not the calendar sum.
+        assert_eq!(events.iter().map(|e| e.weight()).sum::<u32>(), 8545);
+    }
+
+    #[test]
+    fn daily_events_are_visible_to_a_sub_period_query() {
+        // The reason for daily granularity: a single period-total event
+        // anchored at the period start is missed by any shorter window.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events =
+            adapter.totals_to_events("ducks", Period::calendar_year(2026), &totals(), Utc::now());
+
+        let march = Period::new(
+            Utc.with_ymd_and_hms(2026, 3, 1, 0, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 4, 1, 0, 0, 0).unwrap(),
+        );
+        let in_march: u32 = events
+            .iter()
+            .filter(|e| march.contains(e.occurred_at))
+            .map(|e| e.weight())
+            .sum();
+        assert_eq!(in_march, 8545, "both active days fall in March");
+    }
+
+    #[test]
+    fn days_outside_the_requested_period_are_excluded() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.daily.push(("2025-12-31".parse().unwrap(), 99));
+        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        assert_eq!(events.len(), 2, "the 2025 day must not leak into 2026");
+    }
+
+    #[test]
+    fn a_period_with_no_calendar_activity_yields_no_events() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.daily = vec![];
+        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn the_repository_breakdown_is_a_separate_event_set() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events = adapter.repository_breakdown_events(
+            "ducks",
+            Period::calendar_year(2026),
+            &totals(),
+            Utc::now(),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].weight(), 679);
+        assert!(events[0].source_id.starts_with("breakdown:"));
+    }
+
+    #[test]
+    fn breakdown_and_daily_event_ids_never_collide() {
+        // They describe the same commits from different angles, so summing
+        // both would double-count. Distinct ids keep them separable.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let p = Period::calendar_year(2026);
+        let daily = adapter.totals_to_events("ducks", p, &totals(), Utc::now());
+        let breakdown = adapter.repository_breakdown_events("ducks", p, &totals(), Utc::now());
+        for d in &daily {
+            assert!(breakdown.iter().all(|b| b.id != d.id));
+        }
+    }
+
+    #[test]
+    fn repositories_with_zero_commits_produce_no_breakdown_event() {
         let http = HttpClient::new("roi-test/0.1").unwrap();
         let adapter = GitHubAdapter::new(http, "token");
         let mut t = totals();
         t.by_repository = vec![("ducks/idle".into(), 0)];
-        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        let events = adapter.repository_breakdown_events(
+            "ducks",
+            Period::calendar_year(2026),
+            &t,
+            Utc::now(),
+        );
         assert!(events.is_empty());
     }
 

@@ -255,17 +255,17 @@ impl Resolver {
         let mut evidence = Vec::new();
 
         for v in &meta.versions {
-            if let Some(publisher) = &v.published_by {
-                if publisher.eq_ignore_ascii_case(&self.primary_login) {
-                    evidence.push(IdentityEvidence::VersionPublishedBy {
-                        package: meta.name.clone(),
-                        version: v.version.clone(),
-                        publisher: publisher.clone(),
-                    });
-                    // One confirmed publication is enough; listing every
-                    // version would pad the evidence without adding signal.
-                    break;
-                }
+            if let Some(publisher) = &v.published_by
+                && publisher.eq_ignore_ascii_case(&self.primary_login)
+            {
+                evidence.push(IdentityEvidence::VersionPublishedBy {
+                    package: meta.name.clone(),
+                    version: v.version.clone(),
+                    publisher: publisher.clone(),
+                });
+                // One confirmed publication is enough; listing every
+                // version would pad the evidence without adding signal.
+                break;
             }
         }
 

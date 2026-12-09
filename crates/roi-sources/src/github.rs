@@ -377,6 +377,105 @@ impl GitHubAdapter {
             .collect()
     }
 
+    /// Releases published in one repository.
+    ///
+    /// Collected per repository because GitHub exposes releases only under
+    /// a repository, not under a user. Author is requested so automated
+    /// releases can be distinguished from human ones: in this project's
+    /// reference account most releases are cut by `github-actions[bot]`.
+    pub async fn repo_releases(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> Result<Vec<Release>, SourceError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let q = serde_json::json!({
+                "query": RELEASES_QUERY,
+                "variables": { "owner": owner, "name": name, "cursor": cursor }
+            });
+            let resp: GraphQlResponse<ReleasesData> =
+                self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+            let Some(repo) = resp.into_data()?.repository else {
+                break;
+            };
+
+            for node in repo.releases.nodes {
+                // A draft release has no publication date and has not
+                // shipped, so it is not a distribution event.
+                let Some(published_at) = node.published_at else {
+                    continue;
+                };
+                out.push(Release {
+                    repository: format!("{owner}/{name}"),
+                    tag: node.tag_name,
+                    published_at,
+                    is_prerelease: node.is_prerelease,
+                    author_login: node.author.map(|a| a.login),
+                });
+            }
+
+            if !repo.releases.page_info.has_next_page {
+                break;
+            }
+            cursor = repo.releases.page_info.end_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Convert releases into events.
+    pub fn releases_to_events(
+        &self,
+        releases: &[Release],
+        collected_at: DateTime<Utc>,
+    ) -> Vec<Event> {
+        releases
+            .iter()
+            .map(|r| {
+                let is_bot = r.is_automated();
+                Event {
+                    id: Event::derive_id(
+                        SourcePlatform::GitHub,
+                        EventKind::ReleasePublished,
+                        &format!("{}@{}", r.repository, r.tag),
+                        r.published_at,
+                    ),
+                    schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                    kind: EventKind::ReleasePublished,
+                    occurred_at: r.published_at,
+                    platform: SourcePlatform::GitHub,
+                    source_id: format!("{}@{}", r.repository, r.tag),
+                    actor: r.author_login.as_ref().map(|login| Actor {
+                        platform: SourcePlatform::GitHub,
+                        login: login.clone(),
+                        platform_id: None,
+                        is_bot,
+                    }),
+                    project: Some(r.repository.clone()),
+                    payload: EventPayload::Release {
+                        repository: r.repository.clone(),
+                        tag: r.tag.clone(),
+                        is_prerelease: r.is_prerelease,
+                    },
+                    attribution: Confidence::Verified,
+                    evidence: vec![Evidence {
+                        source_ref: format!("graphql:repository.releases[{}]", r.tag),
+                        url: Some(format!(
+                            "https://github.com/{}/releases/tag/{}",
+                            r.repository, r.tag
+                        )),
+                        collected_at,
+                    }],
+                }
+            })
+            .collect()
+    }
+
     /// Commits the developer authored in one repository during a period,
     /// alongside the repository's total over the same window.
     ///
@@ -628,6 +727,56 @@ query($login:String!, $from:DateTime!, $to:DateTime!) {
       contributionCalendar {
         weeks { contributionDays { contributionCount date } }
       }
+    }
+  }
+}
+"#;
+
+#[derive(Debug, Deserialize)]
+pub struct ReleasesData {
+    pub repository: Option<ReleasesRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReleasesRepo {
+    pub releases: ReleaseConnection,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseConnection {
+    pub page_info: ReleasePageInfo,
+    pub nodes: Vec<ReleaseNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleasePageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseNode {
+    pub tag_name: String,
+    /// Absent for a draft release, which has not shipped.
+    pub published_at: Option<DateTime<Utc>>,
+    pub is_prerelease: bool,
+    pub author: Option<ReleaseAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReleaseAuthor {
+    pub login: String,
+}
+
+pub const RELEASES_QUERY: &str = r#"
+query($owner:String!, $name:String!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    releases(first:100, after:$cursor, orderBy:{field:CREATED_AT, direction:ASC}) {
+      pageInfo { hasNextPage endCursor }
+      nodes { tagName publishedAt isPrerelease author { login } }
     }
   }
 }

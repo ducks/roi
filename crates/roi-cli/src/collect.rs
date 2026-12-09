@@ -297,10 +297,78 @@ impl<'a> Collector<'a> {
             },
         );
 
+        // ---- Stage 5: GitHub releases ----------------------------------
+        progress.set(Stage::CollectingReleaseHistory, StageState::Running);
+        let mut release_events = 0usize;
+        let mut release_failures = 0usize;
+        let mut bot_releases = 0usize;
+
+        // Only the developer's own non-fork repositories: a fork's releases
+        // belong to its upstream.
+        let own: Vec<&roi_sources::github::Repository> = repos
+            .iter()
+            .filter(|r| !r.is_fork && !r.is_external_to(login))
+            .collect();
+
+        for repo in &own {
+            let Some((owner, name)) = repo.name_with_owner.split_once('/') else {
+                continue;
+            };
+            match github.repo_releases(owner, name).await {
+                Ok(releases) if !releases.is_empty() => {
+                    bot_releases += releases.iter().filter(|r| r.is_automated()).count();
+                    let events = github.releases_to_events(&releases, Utc::now());
+                    release_events += self.store.put_events(&events)?;
+                    self.log(&format!(
+                        "{}: {} releases",
+                        repo.name_with_owner,
+                        releases.len()
+                    ));
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    release_failures += 1;
+                    self.log(&format!("{}: releases failed: {e}", repo.name_with_owner));
+                }
+            }
+        }
+
+        // Release coverage is recorded per period so a false zero is
+        // impossible: if every repository failed, the metric reads
+        // unavailable rather than zero.
+        for period in periods {
+            let coverage = if release_failures > 0 && release_events == 0 {
+                Coverage::Unavailable {
+                    reason: format!(
+                        "release history could not be read for {release_failures} repositories"
+                    ),
+                }
+            } else if release_failures > 0 {
+                Coverage::Partial {
+                    note: format!(
+                        "release history could not be read for {release_failures} of {} repositories",
+                        own.len()
+                    ),
+                }
+            } else {
+                Coverage::Complete
+            };
+            self.store.put_coverage(
+                developer_id.as_str(),
+                SourcePlatform::GitHub,
+                *period,
+                &merge_github_coverage(self.store, &developer_id, *period, coverage),
+            )?;
+        }
+
         progress.set(
             Stage::CollectingReleaseHistory,
             StageState::Done {
-                detail: format!("{} packages with version history", packages.len()),
+                detail: format!(
+                    "{} packages with version history, {release_events} GitHub releases \
+                     ({bot_releases} automated)",
+                    packages.len()
+                ),
             },
         );
 
@@ -489,6 +557,24 @@ impl<'a> Collector<'a> {
                 .put_coverage(developer_id, SourcePlatform::Npm, *period, &coverage)?;
         }
         Ok((all, written))
+    }
+}
+
+/// Keep the more informative of an existing and a new GitHub coverage state.
+///
+/// Both contribution collection and release collection record coverage for
+/// the same source and period. Overwriting blindly would discard a
+/// disclosure such as the 100-repository cap, so the more pessimistic state
+/// wins and its note survives.
+fn merge_github_coverage(
+    store: &Store,
+    developer_id: &str,
+    period: Period,
+    new: Coverage,
+) -> Coverage {
+    match store.coverage_for(developer_id, SourcePlatform::GitHub, period) {
+        Ok(Some(existing)) => Coverage::merge([existing, new]),
+        _ => new,
     }
 }
 

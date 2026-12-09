@@ -31,18 +31,52 @@ pub fn build_report(
     // Coverage recorded at collection time decides whether a zero is real.
     let gh_cov =
         |p: Period| coverage_or_unavailable(store, developer_id, SourcePlatform::GitHub, p);
+    // Registry coverage across the configured registries.
+    //
+    // Merging every registry's state outright would let one unsupported
+    // source erase real data from another: PyPI being unqueryable does not
+    // make collected crates.io publications unknown. So a metric stays
+    // usable when at least one registry succeeded, and the registries that
+    // did not contribute are named in the coverage note instead.
     let reg_cov = |p: Period| {
-        // A registry metric is only as good as the weakest registry that
-        // contributed to it.
-        let states: Vec<Coverage> = [
+        const REGISTRIES: [SourcePlatform; 3] = [
             SourcePlatform::CratesIo,
             SourcePlatform::Npm,
             SourcePlatform::PyPI,
-        ]
-        .into_iter()
-        .map(|plat| coverage_or_unavailable(store, developer_id, plat, p))
-        .collect();
-        Coverage::merge(states)
+        ];
+        let states: Vec<(SourcePlatform, Coverage)> = REGISTRIES
+            .into_iter()
+            .map(|plat| (plat, coverage_or_unavailable(store, developer_id, plat, p)))
+            .collect();
+
+        let contributing: Vec<&'static str> = states
+            .iter()
+            .filter(|(_, c)| c.is_comparable())
+            .map(|(plat, _)| plat.slug())
+            .collect();
+
+        // Nothing succeeded, so the metric genuinely has no basis.
+        if contributing.is_empty() {
+            return Coverage::merge(states.into_iter().map(|(_, c)| c));
+        }
+
+        let missing: Vec<String> = states
+            .iter()
+            .filter(|(_, c)| !c.is_comparable())
+            .map(|(plat, c)| format!("{} ({})", plat.slug(), c.label()))
+            .collect();
+
+        if missing.is_empty() {
+            Coverage::merge(states.into_iter().map(|(_, c)| c))
+        } else {
+            Coverage::Partial {
+                note: format!(
+                    "covers {} only; not included: {}",
+                    contributing.join(", "),
+                    missing.join(", ")
+                ),
+            }
+        }
     };
 
     // ---- Development activity ------------------------------------------
@@ -79,14 +113,6 @@ pub fn build_report(
     );
 
     // ---- Delivery and distribution -------------------------------------
-    for (which, period) in [
-        ("baseline", periods.baseline),
-        ("comparison", periods.comparison),
-    ] {
-        let _ = which;
-        let _ = period;
-    }
-
     let releases_b = logical_releases(store, periods.baseline, filter)?;
     let releases_c = logical_releases(store, periods.comparison, filter)?;
 

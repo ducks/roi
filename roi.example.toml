@@ -1,0 +1,28 @@
+# ROI configuration.
+#
+# Root-level keys must come before any [table] header: in TOML a bare key
+# written after a table header belongs to that table, not the document root.
+
+database = "roi.db"
+user_agent = "roi/0.1 (+https://github.com/ducks/roi)"
+
+sources = ["github", "crates.io", "npm", "pypi"]
+
+default_baseline = 2025
+default_comparison = 2026
+
+max_concurrency = 4
+
+# A pre-existing project needs at least this many non-bot commits in a
+# period to count as actively maintained. Documented so a single automated
+# dependency bump cannot qualify a project as maintained.
+maintenance_commit_threshold = 3
+
+# Minimum share of repository bytes for a language to count as used, so a
+# generated config file is not read as adopting a language.
+language_byte_threshold = 0.05
+
+[identity]
+# Repositories under other forge accounts that belong to the same person.
+# The crates.io package whoami-cli declares a repository here.
+also_mine = ["jakegoldsborough/whoami-spec"]

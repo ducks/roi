@@ -1,0 +1,34 @@
+<div id="progress"
+     {% if !finished %}
+     hx-get="/jobs/{{ job_id }}/progress"
+     hx-trigger="every 2s"
+     hx-swap="outerHTML"
+     {% endif %}>
+  <ol class="stages">
+    {% for s in stages %}
+    <li class="stage stage-{{ s.css_state }}">
+      <span class="stage-icon" aria-hidden="true">{{ s.icon }}</span>
+      <span class="stage-name">{{ s.stage }}</span>
+      <span class="stage-state">{{ s.state }}</span>
+      {% if let Some(detail) = s.detail %}
+      <span class="stage-detail">{{ detail }}</span>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ol>
+
+  {% if finished %}
+    {% if let Some(url) = report_url %}
+    <p class="done">
+      <a class="button" href="{{ url }}">View the report</a>
+    </p>
+    {% else %}
+    <p class="failed">
+      Collection did not complete.
+      {% if let Some(err) = error %}<span class="error-detail">{{ err }}</span>{% endif %}
+    </p>
+    {% endif %}
+  {% else %}
+  <p class="waiting" aria-live="polite">Working…</p>
+  {% endif %}
+</div>

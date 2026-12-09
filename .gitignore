@@ -4,3 +4,5 @@
 *.db-shm
 roi.toml
 result
+*.log
+.dockerdata/

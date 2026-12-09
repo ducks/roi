@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ metric_title }} for {{ login }} — {{ site_name }}{% endblock %}
+
+{% block content %}
+<article class="drilldown">
+<nav class="breadcrumb"><a href="/developer/{{ login }}">{{ login }}</a> / {{ metric_title }}</nav>
+<h1>{{ metric_title }}</h1>
+
+<table class="metrics">
+  <thead>
+    <tr>
+      <th scope="col">Period</th><th scope="col" class="num">Value</th><th scope="col">Coverage</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr><th scope="row">{{ baseline_label }}</th><td class="num">{{ baseline }}</td><td>{{ baseline_coverage }}</td></tr>
+    <tr><th scope="row">{{ comparison_label }}</th><td class="num">{{ comparison }}</td><td>{{ comparison_coverage }}</td></tr>
+    <tr><th scope="row">Change</th><td class="num">{{ change }}</td><td>{{ normalized_note }}</td></tr>
+  </tbody>
+</table>
+
+<section class="definition">
+  <h2>What this counts</h2>
+  <p>{{ definition }}</p>
+  <h2>Where it came from</h2>
+  <p>{{ provenance }}</p>
+  <h2>What it cannot mean</h2>
+  <p>{{ limitations }}</p>
+  {% if let Some(d) = coverage_detail %}
+  <h2>Coverage note</h2>
+  <p>{{ d }}</p>
+  {% endif %}
+</section>
+
+{% if !events.is_empty() %}
+<section class="evidence">
+  <h2>Underlying observations</h2>
+  <p class="section-note">
+    The individual events behind this number, with the source reference that
+    produced each one.
+  </p>
+  <table class="events">
+    <thead>
+      <tr>
+        <th scope="col">Date</th><th scope="col">Source</th><th scope="col">Subject</th>
+        <th scope="col" class="num">Count</th><th scope="col">Attribution</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for e in events %}
+      <tr{% if e.is_bot %} class="automated"{% endif %}>
+        <td>{{ e.occurred_at }}</td>
+        <td>{{ e.platform }}</td>
+        <td>
+          {% if let Some(url) = e.url %}<a href="{{ url }}" rel="nofollow noopener">{{ e.subject }}</a>
+          {% else %}{{ e.subject }}{% endif %}
+          {% if e.is_bot %}<span class="tag">automated</span>{% endif %}
+        </td>
+        <td class="num">{{ e.count }}</td>
+        <td>{{ e.attribution }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if truncated %}
+  <p class="fine">Showing the first {{ events.len() }} observations.</p>
+  {% endif %}
+</section>
+{% endif %}
+</article>
+{% endblock %}

@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Methodology — {{ site_name }}{% endblock %}
+
+{% block content %}
+<article class="prose">
+<h1>Methodology</h1>
+
+<p class="lede">
+  How ROI defines what it measures, and what those measurements cannot mean.
+</p>
+
+<h2>The research question</h2>
+<p>
+  Did observable public software engineering activity change during a period of
+  widespread AI adoption? That is the question this data can address. It cannot
+  address whether productivity changed, whether AI caused any change, whether
+  software quality changed, or how many hours anyone worked.
+</p>
+
+<h2>Missing data is not zero</h2>
+<p>
+  Every figure carries a coverage state: observed zero, complete, partial,
+  unavailable, unsupported, or unresolved attribution. A developer with no
+  packages on a registry and a registry ROI failed to read both produce the
+  number zero, and reporting them identically would be false. Only observed
+  zero, complete and partial permit arithmetic.
+</p>
+
+<h2>Growth from zero has no multiplier</h2>
+<p>
+  Going from zero packages to twelve is reported as new activity and an
+  absolute change of twelve. It is not reported as a percentage, and not as an
+  infinite multiplier. There is no code path in ROI that divides by a zero
+  baseline.
+</p>
+
+<h2>Your commits are not your repository's commits</h2>
+<p>
+  A repository receiving 500 commits does not mean its owner authored 500. ROI
+  collects both numbers with a separate author-filtered query and never
+  substitutes one for the other.
+</p>
+
+<h2>Automation is labelled, not hidden</h2>
+<p>
+  Release pipelines publish most releases in many accounts. In the first case
+  study, 333 of 341 GitHub releases were published by a bot, and excluding
+  automation dropped the comparison-year release count from 313 to 7. Writing
+  that pipeline was engineering; running it 306 times was not 306 units of
+  effort. Both views are available because both are legitimate.
+</p>
+
+<h2>Identity is resolved from evidence</h2>
+<p>
+  A GitHub username is not a crates.io username, an npm account, or a PyPI
+  maintainer. ROI never links accounts on a name match alone. Associations
+  carry a confidence level, and only strongly supported or verified
+  associations contribute to headline figures. A registry link counts as
+  verified only when a stable numeric identifier corroborates it, not when two
+  strings happen to match.
+</p>
+
+<h2>Lifetime totals are not period activity</h2>
+<p>
+  Some registries expose only a lifetime download count with no historical
+  series. Those figures describe the moment they were collected and are stored
+  as dated snapshots. Presenting one in a comparison-year column would read as
+  that year's activity while including every download since publication.
+</p>
+
+<h2>Periods are made equivalent</h2>
+<p>
+  When the comparison year is still running, both periods are truncated to the
+  same elapsed portion, anchored on calendar date rather than day number so a
+  leap year does not misalign them. A full year is never compared against a
+  partial one without a visible warning.
+</p>
+
+<h2>Aggregate statistics use medians</h2>
+<p>
+  One developer going from one release to a hundred contributes a 100x
+  multiplier that would dominate any average, so aggregate findings report
+  medians, interquartile ranges and distributions. Accounts with a zero
+  baseline have no multiplier at all and are counted as a separate population
+  rather than dropped or assigned a value.
+</p>
+<p>
+  Each metric has its own population, because an account can have enough commit
+  history to compare while having no package attribution. Sample sizes are
+  reported per metric, never once for the whole page.
+</p>
+
+<h2>Selection bias</h2>
+<p>
+  This population is not a random sample of developers. It consists of accounts
+  submitted to a website about AI and developer productivity. People curious
+  about that question are over-represented, as are accounts someone found
+  interesting enough to look up. Findings here describe this population and
+  should not be generalised.
+</p>
+
+<h2>What this cannot establish</h2>
+<ul>
+  <li>Actual productivity, or hours worked.</li>
+  <li>Private engineering output.</li>
+  <li>Whether anyone adopted AI tools, unless they said so.</li>
+  <li>That AI caused any observed change.</li>
+  <li>Business value, or software quality.</li>
+  <li>An individual's share of team output.</li>
+</ul>
+
+<h2>Confounders ROI cannot see</h2>
+<p>
+  Employment changes, working hours, shifts between public and private work,
+  pre-existing growth trends, changed responsibilities, repository transfers,
+  automated release workflows, bot activity, monorepo adoption, squash merging,
+  changed commit conventions, and changed distribution practices.
+</p>
+
+<h2>Self-reported AI usage</h2>
+<p>
+  Any AI usage or spending figure is self-reported and labelled as such. ROI
+  never infers AI usage from activity levels, commit messages, coding style, or
+  any other detection method. An increase in output is not evidence that
+  someone used AI. Unknown AI usage is never treated as no AI usage.
+</p>
+
+<h2>No single score</h2>
+<p>
+  There is no aggregate productivity number anywhere in ROI. The dimensions are
+  independent and frequently disagree. In the first case study they ranged from
+  2.3x to 17.4x on the same developer in the same year. Choosing weights across
+  those columns would be choosing the answer.
+</p>
+
+<h2>Reproducibility</h2>
+<p>
+  Every report records its methodology version, generation time, source
+  coverage, and the command that reproduces it. The
+  <a href="https://github.com/ducks/roi">source code</a> and full methodology
+  documentation are public.
+</p>
+</article>
+{% endblock %}

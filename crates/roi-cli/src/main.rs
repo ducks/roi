@@ -4,10 +4,6 @@
 //! entirely from here. Collection, metric assembly and rendering all come
 //! from the shared library crates, so the two front ends cannot drift.
 
-mod collect;
-mod config;
-mod metrics;
-
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
@@ -19,7 +15,7 @@ use roi_metrics::catalog;
 use roi_sources::adapter::SourceAdapter;
 use roi_storage::Store;
 
-use crate::config::Config;
+use roi_analysis::Config;
 
 #[derive(Parser)]
 #[command(
@@ -113,6 +109,51 @@ enum Command {
         #[command(subcommand)]
         command: MetricsCommand,
     },
+
+    /// Inspect the collection queue.
+    Jobs {
+        #[command(subcommand)]
+        command: JobsCommand,
+    },
+
+    /// Aggregate research across analyzed accounts.
+    Research {
+        #[command(subcommand)]
+        command: ResearchCommand,
+    },
+
+    /// Run the public web application.
+    Serve {
+        /// Address to bind, overriding configuration.
+        #[arg(long)]
+        bind: Option<String>,
+        /// Background collection workers.
+        #[arg(long, default_value_t = 1)]
+        workers: usize,
+    },
+}
+
+#[derive(Subcommand)]
+enum JobsCommand {
+    /// Show queue depth and job states.
+    List,
+    /// Retry a failed job.
+    Retry { id: String },
+    /// Exclude an account from analysis, honouring a removal request.
+    Exclude {
+        login: String,
+        #[arg(long, default_value = "owner request")]
+        reason: String,
+        /// Also withdraw published research snapshots including it.
+        #[arg(long)]
+        withdraw_snapshots: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ResearchCommand {
+    /// Show the current aggregate dataset.
+    Summary,
 }
 
 #[derive(Subcommand)]
@@ -172,7 +213,8 @@ async fn main() -> Result<()> {
             let mut store = Store::open(&config.database)?;
 
             eprintln!("Collecting {login} across {} period(s)", periods.len());
-            let mut collector = collect::Collector::new(&config, &mut store, token, cli.verbose);
+            let mut collector =
+                roi_analysis::Collector::new(&config, &mut store, token, cli.verbose);
             let (outcomes, progress, written) = collector.run(&login, &periods).await?;
 
             eprintln!();
@@ -233,7 +275,7 @@ async fn main() -> Result<()> {
             let periods = resolve_period_pair(&config, baseline, comparison, ytd);
             let developer_id = format!("github:{login}");
 
-            let report = metrics::build_report(
+            let report = roi_analysis::build_report(
                 &store,
                 &developer_id,
                 &login,
@@ -378,6 +420,97 @@ async fn main() -> Result<()> {
                      {} to confirm one manually.",
                     cli.config.display()
                 );
+                Ok(())
+            }
+        },
+
+        Command::Serve { bind, workers } => {
+            let mut web_config = roi_web::state::WebConfig {
+                default_baseline: config.default_baseline,
+                default_comparison: config.default_comparison,
+                ..Default::default()
+            };
+            if let Some(b) = bind {
+                web_config.bind = b;
+            }
+
+            let store = Store::open(&config.database)?;
+            // A missing token is not fatal: existing reports stay
+            // readable and the site explains that collection is off.
+            let token = github_token().ok();
+            if token.is_none() {
+                eprintln!(
+                    "warning: no GitHub token set, so collection is disabled. \
+                     Existing reports remain available."
+                );
+            }
+
+            let state = roi_web::AppState::new(web_config, config.database.clone(), store, token);
+            roi_web::worker::spawn(state.clone(), workers);
+            roi_web::serve(state).await?;
+            Ok(())
+        }
+
+        Command::Jobs { command } => {
+            let store = Store::open(&config.database)?;
+            let queue = roi_jobs::Queue::new(store.connection());
+            match command {
+                JobsCommand::List => {
+                    println!("queue depth: {}", queue.queue_depth()?);
+                    for (state, count) in queue.counts_by_state()? {
+                        println!("  {state:<12} {count}");
+                    }
+                    Ok(())
+                }
+                JobsCommand::Retry { id } => {
+                    let Some(job) = queue.get(&id)? else {
+                        bail!("no such job: {id}");
+                    };
+                    if !job.state.is_terminal() {
+                        bail!("job {id} is still {:?}; nothing to retry", job.state);
+                    }
+                    // Requeue under a fresh id, since the original's
+                    // attempts are spent.
+                    let new_id = format!("{id}-retry");
+                    queue.enqueue(&new_id, &job.requested_login, job.kind, job.canonical_id)?;
+                    println!("requeued as {new_id}");
+                    Ok(())
+                }
+                JobsCommand::Exclude {
+                    login,
+                    reason,
+                    withdraw_snapshots,
+                } => {
+                    queue.exclude("github", &login, None, &reason, withdraw_snapshots)?;
+                    println!(
+                        "excluded {login}. Future searches cannot reintroduce it, and any \
+                         in-flight collection has been cancelled."
+                    );
+                    if withdraw_snapshots {
+                        println!("published research snapshots including it will be withdrawn.");
+                    }
+                    Ok(())
+                }
+            }
+        }
+
+        Command::Research { command } => match command {
+            ResearchCommand::Summary => {
+                let store = Store::open(&config.database)?;
+                let (analyzed, comparable) =
+                    roi_web::state::dataset_counts(&store).unwrap_or((0, 0));
+                println!("Accounts analyzed:            {analyzed}");
+                println!("With comparable history:      {comparable}");
+                println!(
+                    "Publication threshold:        {}",
+                    roi_research::MIN_POPULATION
+                );
+                if (comparable as usize) < roi_research::MIN_POPULATION {
+                    println!(
+                        "\nToo few accounts to publish an aggregate figure. A median over a \
+                         handful of people describes those people, not a population."
+                    );
+                }
                 Ok(())
             }
         },

@@ -1,0 +1,146 @@
+{% extends "base.html" %}
+{% block title %}{{ login }} — {{ site_name }}{% endblock %}
+{% block description %}Observable software engineering activity for {{ login }}, comparing {{ baseline_label }} with {{ comparison_label }}.{% endblock %}
+
+{% block meta %}
+<meta property="og:title" content="{{ login }} on Return on Inference">
+<meta property="og:description" content="{{ og_description }}">
+<meta property="og:type" content="article">
+<meta property="og:url" content="{{ share_url }}">
+{% endblock %}
+
+{% block content %}
+<article class="report">
+<header class="report-head">
+  <h1>{{ login }}</h1>
+  <dl class="report-meta">
+    <div><dt>Comparing</dt><dd>{{ baseline_label }} with {{ comparison_label }}</dd></div>
+    <div><dt>Collected</dt><dd>{{ generated_at }}</dd></div>
+    <div><dt>Methodology</dt><dd>version {{ methodology_version }}</dd></div>
+  </dl>
+
+  <p class="alignment">{{ alignment_note }}</p>
+  {% if let Some(w) = period_warning %}
+  <p class="warning"><strong>Warning:</strong> {{ w }}</p>
+  {% endif %}
+
+  <p class="provenance-note">
+    {% if owner_verified %}
+    This account's owner has verified ownership.
+    {% else %}
+    This analysis uses public data only. It does not indicate that this
+    developer requested it, participates in the research, or uses AI tools.
+    {% endif %}
+  </p>
+</header>
+
+<section class="coverage">
+  <h2>Source coverage</h2>
+  <p class="section-note">
+    What each source actually provided. An observed zero is a real
+    measurement. Unavailable means a source could not be read, and its
+    absence must not be read as zero.
+  </p>
+  <table>
+    <thead>
+      <tr><th scope="col">Source</th><th scope="col">{{ baseline_label }}</th><th scope="col">{{ comparison_label }}</th></tr>
+    </thead>
+    <tbody>
+      {% for c in coverage %}
+      <tr>
+        <th scope="row">{{ c.platform }}</th>
+        <td class="cov cov-{{ c.baseline_css }}">{{ c.baseline }}{% if let Some(d) = c.baseline_detail %}<span class="cov-detail">{{ d }}</span>{% endif %}</td>
+        <td class="cov cov-{{ c.comparison_css }}">{{ c.comparison }}{% if let Some(d) = c.comparison_detail %}<span class="cov-detail">{{ d }}</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+{% for section in sections %}
+<section class="dimension" id="{{ section.slug }}">
+  <h2>{{ section.title }}</h2>
+  <p class="section-note">{{ section.caveat }}</p>
+
+  {% if section.metrics.is_empty() %}
+  <p class="empty">No metrics in this dimension were collected in this run.</p>
+  {% else %}
+  <table class="metrics">
+    <thead>
+      <tr>
+        <th scope="col">Metric</th>
+        <th scope="col" class="num">{{ baseline_label }}</th>
+        <th scope="col" class="num">{{ comparison_label }}</th>
+        <th scope="col" class="num">Change</th>
+        <th scope="col">Comparison</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for m in section.metrics %}
+      <tr>
+        <th scope="row">
+          <a href="/developer/{{ login }}/metric/{{ m.id }}">{{ m.title }}</a>
+          {% if m.higher_is_worse %}
+          <span class="flag" title="An increase here is not an improvement">⚠</span>
+          {% endif %}
+        </th>
+        <td class="num">{{ m.baseline }}</td>
+        <td class="num">{{ m.comparison }}</td>
+        <td class="num change change-{{ m.change_css }}">{{ m.change }}</td>
+        <td class="bar-cell">
+          <svg class="bar" viewBox="0 0 100 18" role="img"
+               aria-label="{{ m.baseline }} then {{ m.comparison }}" preserveAspectRatio="none">
+            <rect class="bar-base" x="0" y="1" width="{{ m.baseline_pct }}" height="7"></rect>
+            <rect class="bar-comp" x="0" y="10" width="{{ m.comparison_pct }}" height="7"></rect>
+          </svg>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</section>
+{% endfor %}
+
+{% if !uncollected.is_empty() %}
+<section class="uncollected">
+  <h2>Not available in this report</h2>
+  <p class="section-note">
+    Listed so that what ROI is not measuring is as visible as what it is.
+  </p>
+  <ul>
+    {% for u in uncollected %}
+    <li><strong>{{ u.title }}</strong>: {{ u.reason }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+<section class="limitations">
+  <h2>Limitations</h2>
+  <ul>
+    {% for l in limitations %}
+    <li>{{ l }}</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="exports">
+  <h2>Export and share</h2>
+  <p>
+    <a href="/developer/{{ login }}/export.json">JSON</a> ·
+    <a href="/developer/{{ login }}/export.csv">CSV</a> ·
+    <a href="/developer/{{ login }}/export.md">Markdown</a>
+  </p>
+  <p class="fine">
+    Reproduce this report from the command line:
+  </p>
+  <pre><code>roi collect {{ login }}
+roi compare {{ login }} --baseline {{ baseline_year }} --comparison {{ comparison_year }}</code></pre>
+  <p class="fine">
+    Not your account, or want it removed? See
+    <a href="/participate">privacy and participation</a>.
+  </p>
+</section>
+</article>
+{% endblock %}

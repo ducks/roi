@@ -10,6 +10,7 @@ members = [
     "crates/roi-jobs",
     "crates/roi-research",
     "crates/roi-cli",
+    "crates/roi-web",
 ]
 resolver = "3"
 
@@ -30,6 +31,7 @@ roi-research = { path = "crates/roi-research" }
 roi-metrics = { path = "crates/roi-metrics" }
 roi-analysis = { path = "crates/roi-analysis" }
 roi-report = { path = "crates/roi-report" }
+roi-web = { path = "crates/roi-web" }
 
 anyhow = "1"
 thiserror = "2"

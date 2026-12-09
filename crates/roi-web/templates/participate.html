@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}Privacy and participation — {{ site_name }}{% endblock %}
+
+{% block content %}
+<article class="prose">
+<h1>Privacy and participation</h1>
+
+<h2>What ROI collects</h2>
+<p>
+  Publicly accessible software development metadata: repository names and
+  creation dates, counts of commits, pull requests, issues and releases,
+  package names and publication dates, and language breakdowns. It does not
+  collect private repositories, email addresses, or repository contents.
+</p>
+
+<h2>Being analyzed is not participating</h2>
+<p>
+  Anyone can enter any GitHub username, so an analyzed account may have been
+  submitted by its owner or by someone else. ROI keeps these states strictly
+  separate and never implies the stronger one.
+</p>
+<dl class="definitions">
+  <dt>Publicly analyzed</dt>
+  <dd>
+    Analyzed from public data. This does not indicate the developer requested
+    the analysis, endorses this research, or uses AI tools. Eligible public
+    observations contribute to aggregate statistics under the published
+    methodology.
+  </dd>
+  <dt>Verified owner</dt>
+  <dd>
+    Someone who has proven they control the account. Verified owners can
+    inspect and correct identity associations, request a refresh, control
+    profile visibility, and request removal.
+  </dd>
+  <dt>Research participant</dt>
+  <dd>
+    A verified owner who has separately agreed to contribute contextual
+    information. Proving you own an account is not agreeing to answer
+    questions, and the two consents are stored separately.
+  </dd>
+</dl>
+
+<h2>Consent is granular</h2>
+<p>
+  Agreeing that your public observations may appear in aggregate statistics
+  does not make your questionnaire answers public. Appearing in a public
+  directory is a third, separate choice. Any of these can be withdrawn, and
+  withdrawal is recorded.
+</p>
+<p>
+  Questionnaire responses are not published by default. Inference spending is
+  never shown publicly without explicit permission.
+</p>
+
+<h2>Removal</h2>
+<p>
+  You can request that an account be excluded from ROI. On removal:
+</p>
+<ul>
+  <li>Existing individual reports stop being served.</li>
+  <li>Any in-flight collection is cancelled immediately.</li>
+  <li>Future searches cannot reintroduce the account.</li>
+  <li>The account is excluded from future aggregate calculations.</li>
+  <li>
+    Published research snapshots can be withdrawn on request. Because a
+    snapshot is a fixed historical figure, withdrawal removes it rather than
+    silently recalculating it.
+  </li>
+</ul>
+<p>
+  Honouring a removal requires keeping a minimal suppression record, otherwise
+  an anonymous search would simply re-add the account. That record holds the
+  identifier and nothing else.
+</p>
+
+<h2>The optional questionnaire</h2>
+<p>
+  After a report is generated, verified owners may answer a short set of
+  questions: when they began using AI coding tools, how often, which tools,
+  roughly what they spend, and whether their hours or job changed between
+  periods. Every question can be skipped, answered as a range, or answered as
+  unknown.
+</p>
+<p>
+  There is an explicit option for developers who do not use AI tools. Non-users
+  are an important comparison population, not an edge case.
+</p>
+<p>
+  Answers are recorded against a specific reporting period, because current
+  usage does not describe past behaviour.
+</p>
+
+<h2>Contact</h2>
+<p>
+  {% if contact_email.is_empty() %}
+  Open an issue on
+  <a href="https://github.com/ducks/roi">the source repository</a> for data
+  questions, corrections or removal requests.
+  {% else %}
+  Email <a href="mailto:{{ contact_email }}">{{ contact_email }}</a> for data
+  questions, corrections or removal requests.
+  {% endif %}
+</p>
+</article>
+{% endblock %}

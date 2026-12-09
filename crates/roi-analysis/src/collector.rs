@@ -1,8 +1,8 @@
 //! The collection runner: drives adapters and writes events.
 
+use crate::collect::{Progress, Stage, StageState};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use roi_analysis::{Progress, Stage, StageState};
 use roi_core::{Confidence, Coverage, Event, Period, SourcePlatform};
 use roi_identity::{Resolver, association_for};
 use roi_sources::crates_io::CratesIoAdapter;

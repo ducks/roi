@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Community research — {{ site_name }}{% endblock %}
+{% block description %}Aggregate findings across analyzed accounts, with per-metric sample sizes and known limitations.{% endblock %}
+
+{% block content %}
+<article class="research">
+<h1>Community research</h1>
+<p class="lede">
+  Aggregate findings across every account analyzed so far. Each figure carries
+  its own sample size, because each metric has its own population.
+</p>
+
+<section class="populations">
+  <h2>The dataset</h2>
+  <dl class="stat-row">
+    <div class="stat"><dt>Accounts analyzed</dt><dd>{{ accounts_analyzed }}</dd></div>
+    <div class="stat"><dt>With comparable history</dt><dd>{{ accounts_comparable }}</dd></div>
+    <div class="stat"><dt>Owners verified</dt><dd>{{ owners_verified }}</dd></div>
+    <div class="stat"><dt>Research participants</dt><dd>{{ research_participants }}</dd></div>
+    <div class="stat"><dt>AI usage known</dt><dd>{{ ai_usage_known }}</dd></div>
+  </dl>
+  <p class="section-note">
+    These are different populations and are never combined. An analyzed account
+    is not a verified owner, a verified owner is not a research participant,
+    and an account with unknown AI usage is not an account reporting no AI use.
+  </p>
+  {% if let Some(c) = cutoff %}
+  <p class="muted">Observations after {{ c }} are not included in this snapshot.</p>
+  {% endif %}
+</section>
+
+{% if publishable %}
+<section class="findings">
+  <h2>Findings</h2>
+  <p class="section-note">
+    Medians rather than means. One developer going from one release to a
+    hundred would dominate an average, so distributions are reported instead.
+  </p>
+
+  {% for m in metrics %}
+  <div class="finding">
+    <h3>{{ m.title }}</h3>
+    <table class="dist">
+      <tbody>
+        <tr><th scope="row">Median change</th><td class="num">{{ m.median }}</td></tr>
+        <tr><th scope="row">Middle half</th><td class="num">{{ m.iqr_range }}</td></tr>
+        <tr><th scope="row">Population</th><td class="num">{{ m.population }}</td></tr>
+        {% if m.zero_baseline > 0 %}
+        <tr>
+          <th scope="row">Started from zero</th>
+          <td class="num">{{ m.zero_baseline }}</td>
+        </tr>
+        {% endif %}
+        {% if m.missing_pct > 0 %}
+        <tr><th scope="row">Could not contribute</th><td class="num">{{ m.missing_pct }}%</td></tr>
+        {% endif %}
+      </tbody>
+    </table>
+
+    {% if !m.thresholds.is_empty() %}
+    <ul class="thresholds">
+      {% for t in m.thresholds %}
+      <li>{{ t.label }}: <strong>{{ t.share }}</strong> <span class="muted">({{ t.count }} of {{ t.of }})</span></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+
+    {% if m.is_skewed %}
+    <p class="fine">
+      The mean for this metric is {{ m.mean }}, well away from the median of
+      {{ m.median }}. A few accounts with very large changes pull the average,
+      which is why the median is reported.
+    </p>
+    {% endif %}
+
+    {% if m.zero_baseline > 0 %}
+    <p class="fine">
+      {{ m.zero_baseline }} account(s) had no activity in the baseline period.
+      They have no multiplier and are counted separately rather than assigned
+      one.
+    </p>
+    {% endif %}
+  </div>
+  {% endfor %}
+</section>
+{% else %}
+<section class="findings">
+  <h2>Findings</h2>
+  <p class="empty">
+    Not enough accounts have been analyzed to publish an aggregate figure. A
+    median calculated over a handful of people describes those people, not a
+    population, so nothing is shown here yet.
+  </p>
+  <p class="muted">
+    {{ accounts_comparable }} of {{ accounts_analyzed }} analyzed account(s)
+    currently have comparable history. The threshold for publishing a metric is
+    {{ min_population }}.
+  </p>
+</section>
+{% endif %}
+
+<section class="limitations">
+  <h2>Limitations</h2>
+  <ul>
+    {% for l in limitations %}
+    <li>{{ l }}</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<section class="exports">
+  <h2>Export</h2>
+  <p>
+    <a href="/research/export.json">JSON</a> ·
+    <a href="/research/export.csv">CSV</a>
+  </p>
+  <p class="fine">
+    Aggregate results only. Individual-level rows are not exported, because
+    they would be straightforward to reidentify.
+  </p>
+</section>
+</article>
+{% endblock %}

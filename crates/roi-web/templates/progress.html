@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Analyzing {{ login }} — {{ site_name }}{% endblock %}
+
+{% block content %}
+<section class="progress-page">
+  <h1>Analyzing {{ login }}</h1>
+  <p class="lede">
+    Collection takes a few minutes for an active account. You can leave this
+    page and come back; the job keeps running.
+  </p>
+
+  <div id="progress"
+       hx-get="/jobs/{{ job_id }}/progress"
+       hx-trigger="load, every 2s"
+       hx-swap="outerHTML">
+    {% include "_progress_fragment.html" %}
+  </div>
+
+  <p class="fine">
+    This page shows the collection stages as they complete. It does not show a
+    percentage, because the remaining work is not known in advance.
+  </p>
+</section>
+{% endblock %}

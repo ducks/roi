@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% block title %}{{ site_name }} — {{ tagline }}{% endblock %}
+
+{% block content %}
+<section class="hero">
+  <h1>{{ tagline }}</h1>
+  <p class="lede">
+    Explore how software engineering activity has changed during the rise of
+    AI-assisted development.
+  </p>
+
+  <form class="lookup" method="post" action="/analyze">
+    <label for="login">GitHub username</label>
+    <div class="lookup-row">
+      <input id="login" name="login" type="text" required
+             autocomplete="off" spellcheck="false"
+             pattern="[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}"
+             placeholder="octocat">
+      <button type="submit">Analyze</button>
+    </div>
+    <fieldset class="periods">
+      <legend>Compare</legend>
+      <label for="baseline">Baseline</label>
+      <input id="baseline" name="baseline" type="number" value="{{ default_baseline }}"
+             min="2008" max="{{ max_year }}" inputmode="numeric">
+      <span aria-hidden="true">vs</span>
+      <label for="comparison">Comparison</label>
+      <input id="comparison" name="comparison" type="number" value="{{ default_comparison }}"
+             min="2008" max="{{ max_year }}" inputmode="numeric">
+    </fieldset>
+    <p class="fine">
+      No account needed. Entering a username queues a public-data analysis.
+      {% if !can_collect %}
+      <strong>Collection is currently unavailable on this instance.</strong>
+      {% endif %}
+    </p>
+  </form>
+</section>
+
+<section class="dataset">
+  <h2>The research so far</h2>
+  {% if has_findings %}
+  <dl class="stat-row">
+    <div class="stat">
+      <dt>Accounts analyzed</dt>
+      <dd>{{ accounts_analyzed }}</dd>
+    </div>
+    <div class="stat">
+      <dt>With comparable history</dt>
+      <dd>{{ accounts_comparable }}</dd>
+    </div>
+    {% for f in headline_findings %}
+    <div class="stat">
+      <dt>{{ f.label }}</dt>
+      <dd>{{ f.value }}</dd>
+      <dd class="stat-note">n = {{ f.sample_size }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  <p><a href="/research">See the full aggregate findings</a></p>
+  {% else %}
+  <p class="empty">
+    The study is still collecting observations. Aggregate findings appear here
+    once enough accounts have been analyzed to report a median that describes a
+    population rather than a handful of people.
+  </p>
+  <p class="muted">
+    {{ accounts_analyzed }} account(s) analyzed so far.
+  </p>
+  {% endif %}
+</section>
+
+<section class="explain">
+  <h2>What this is</h2>
+  <p>
+    2026 was the first full year in which many developers could use capable AI
+    coding agents day to day. There has been a lot of discussion about whether
+    that made individual engineers dramatically more productive, and
+    comparatively little observable evidence either way.
+  </p>
+  <p>
+    ROI looks across the whole development lifecycle rather than at commit
+    counts alone: whether people wrote more code, shipped more software,
+    entered new package ecosystems, maintained more projects, and whether
+    anyone used the result. It reports several independent dimensions that are
+    allowed to disagree, and it produces no single productivity score.
+  </p>
+  <p>
+    <a href="/methodology">Read the methodology</a>, including what this data
+    cannot show.
+  </p>
+</section>
+{% endblock %}

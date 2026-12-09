@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}{{ site_name }}{% endblock %}</title>
+<meta name="description" content="{% block description %}Compare observable software engineering activity across periods.{% endblock %}">
+{% block meta %}{% endblock %}
+<link rel="stylesheet" href="/static/roi.css">
+<script src="/static/htmx.min.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="site">
+  <a class="brand" href="/">
+    <span class="brand-mark">ROI</span>
+    <span class="brand-sub">Return on Inference</span>
+  </a>
+  <nav aria-label="Main">
+    <a href="/research">Research</a>
+    <a href="/methodology">Methodology</a>
+    <a href="/participate">Participate</a>
+    <a href="https://github.com/ducks/roi">Source</a>
+  </nav>
+  <button type="button" class="theme-toggle" data-theme-toggle aria-label="Switch theme">
+    <span aria-hidden="true">◐</span>
+  </button>
+</header>
+
+<main id="main">
+{% block content %}{% endblock %}
+</main>
+
+<footer class="site">
+  <p>
+    ROI measures observable public engineering activity. It does not measure
+    productivity, and a change between periods is not evidence of a cause.
+  </p>
+  <p class="muted">
+    <a href="/methodology">Methodology</a> ·
+    <a href="/participate">Privacy and participation</a> ·
+    <a href="/research">Aggregate findings</a>
+  </p>
+</footer>
+
+<script src="/static/roi.js" defer></script>
+</body>
+</html>

@@ -5,8 +5,9 @@
 //! source coverage, so a failed collection surfaces as unavailable rather
 //! than as zero.
 
+use crate::release::associate_releases;
+use crate::report::{Report, ReportBuilder};
 use anyhow::Result;
-use roi_analysis::{Report, ReportBuilder, associate_releases};
 use roi_core::{Coverage, EventKind, Period, PeriodPair, SourcePlatform};
 use roi_metrics::MetricValue;
 use roi_storage::Store;

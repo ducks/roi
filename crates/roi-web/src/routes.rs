@@ -34,6 +34,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/jobs/{id}", get(job_page))
         .route("/jobs/{id}/progress", get(job_progress))
         .route("/research", get(research))
+        .route("/research/export.json", get(research_export_json))
+        .route("/research/export.csv", get(research_export_csv))
         .route("/methodology", get(methodology))
         .route("/participate", get(participate))
         .route("/healthz", get(health))
@@ -699,24 +701,167 @@ struct ThresholdView {
 }
 
 async fn research(State(state): State<Arc<AppState>>) -> Response {
-    let (analyzed, comparable) = {
+    let (counts, findings) = {
         let store = state.store.lock().unwrap();
-        crate::state::dataset_counts(&store).unwrap_or((0, 0))
+        let conn = store.connection();
+        let counts =
+            roi_research::population_counts(conn).unwrap_or(roi_research::PopulationCounts {
+                analyzed: 0,
+                comparable: 0,
+                owners_verified: 0,
+                participants: 0,
+                ai_usage_known: 0,
+            });
+        let findings = aggregate_findings(conn, state.config.period_pair());
+        (counts, findings)
     };
 
     render(ResearchPage {
         site_name: state.config.site_name.clone(),
-        accounts_analyzed: analyzed,
-        accounts_comparable: comparable,
-        owners_verified: 0,
-        research_participants: 0,
-        ai_usage_known: 0,
+        accounts_analyzed: counts.analyzed,
+        accounts_comparable: counts.comparable,
+        owners_verified: counts.owners_verified,
+        research_participants: counts.participants,
+        ai_usage_known: counts.ai_usage_known,
         cutoff: None,
-        publishable: comparable as usize >= roi_research::MIN_POPULATION,
+        // Findings appear only when at least one metric clears the
+        // population floor, rather than whenever the dataset is non-empty.
+        publishable: !findings.is_empty(),
         min_population: roi_research::MIN_POPULATION,
-        metrics: Vec::new(),
+        metrics: findings,
         limitations: roi_research::snapshot::standing_limitations(),
     })
+}
+
+/// Aggregate every catalog metric over the dataset.
+///
+/// Only metrics clearing the population floor are returned, so the page
+/// cannot show a "median" describing three people.
+fn aggregate_findings(
+    conn: &rusqlite::Connection,
+    periods: roi_core::PeriodPair,
+) -> Vec<FindingView> {
+    let mut out = Vec::new();
+
+    for def in roi_metrics::catalog() {
+        let Ok(results) = roi_research::dataset::eligibility_for_metric(
+            conn,
+            def.id,
+            periods.baseline,
+            periods.comparison,
+        ) else {
+            continue;
+        };
+
+        let agg = roi_research::aggregate_metric(
+            def.id,
+            &results,
+            &roi_research::aggregate::DEFAULT_THRESHOLDS,
+        );
+        if !agg.is_publishable() {
+            continue;
+        }
+        let Some(d) = &agg.ratio_distribution else {
+            continue;
+        };
+
+        out.push(FindingView {
+            title: def.title.to_string(),
+            median: format!("{:.1}x", d.median),
+            iqr_range: format!("{:.1}x to {:.1}x", d.p25, d.p75),
+            mean: format!("{:.1}x", d.mean),
+            population: agg.population,
+            zero_baseline: agg.zero_baseline,
+            missing_pct: (agg.missing_rate * 100.0).round() as u32,
+            is_skewed: d.is_skewed(),
+            thresholds: agg
+                .thresholds
+                .iter()
+                // The 1.0 threshold is "grew at all", which reads oddly
+                // as a headline, so it is omitted from this list.
+                .filter(|t| t.threshold > 1.0 && t.count > 0)
+                .map(|t| ThresholdView {
+                    label: format!("Reached {:.0}x or more", t.threshold),
+                    share: format!("{:.0}%", t.share * 100.0),
+                    count: t.count,
+                    of: t.of_population,
+                })
+                .collect(),
+        });
+    }
+    out
+}
+
+/// Aggregate research exports.
+async fn research_export_json(State(state): State<Arc<AppState>>) -> Response {
+    let snapshot = build_snapshot(&state);
+    match snapshot.to_json() {
+        Ok(body) => ([(header::CONTENT_TYPE, "application/json")], body).into_response(),
+        Err(_) => (StatusCode::INTERNAL_SERVER_ERROR, "serialization failed").into_response(),
+    }
+}
+
+async fn research_export_csv(State(state): State<Arc<AppState>>) -> Response {
+    let snapshot = build_snapshot(&state);
+    (
+        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+        snapshot.to_csv(),
+    )
+        .into_response()
+}
+
+/// Build a snapshot of the current dataset.
+///
+/// Unpublished, so it is not citable as a fixed finding. Publishing a
+/// snapshot is a deliberate operator action, because a citable number
+/// must not change under a reader's feet.
+fn build_snapshot(state: &AppState) -> roi_research::ResearchSnapshot {
+    let store = state.store.lock().unwrap();
+    let conn = store.connection();
+    let periods = state.config.period_pair();
+    let counts = roi_research::population_counts(conn).unwrap_or(roi_research::PopulationCounts {
+        analyzed: 0,
+        comparable: 0,
+        owners_verified: 0,
+        participants: 0,
+        ai_usage_known: 0,
+    });
+
+    let mut builder = roi_research::SnapshotBuilder::new(
+        format!("live-{}", Utc::now().format("%Y%m%dT%H%M%SZ")),
+        periods.baseline,
+        periods.comparison,
+    )
+    .populations(
+        counts.analyzed as usize,
+        counts.comparable as usize,
+        counts.owners_verified as usize,
+        counts.participants as usize,
+        counts.ai_usage_known as usize,
+    );
+
+    for def in roi_metrics::catalog() {
+        if let Ok(results) = roi_research::dataset::eligibility_for_metric(
+            conn,
+            def.id,
+            periods.baseline,
+            periods.comparison,
+        ) {
+            builder = builder.metric(roi_research::aggregate_metric(
+                def.id,
+                &results,
+                &roi_research::aggregate::DEFAULT_THRESHOLDS,
+            ));
+        }
+    }
+
+    builder
+        .limitation(
+            "This export reflects the dataset at the moment of the request and is not a \
+             published snapshot. It is not a stable citation."
+                .to_string(),
+        )
+        .build()
 }
 
 #[derive(Template)]

@@ -26,3 +26,26 @@ language_byte_threshold = 0.05
 # Repositories under other forge accounts that belong to the same person.
 # The crates.io package whoami-cli declares a repository here.
 also_mine = ["jakegoldsborough/whoami-spec"]
+
+# Web application settings. Used by `roi serve`.
+[web]
+bind = "127.0.0.1:3000"
+# Public base URL, used for share links and social preview metadata.
+base_url = "https://return-on-inference.dev"
+site_name = "ROI"
+tagline = "Did AI make us 10x developers?"
+
+# How long a report stays fresh before a refresh is offered, and the
+# minimum interval between refreshes of one account. Both exist to keep
+# repeat visits from consuming API quota.
+report_freshness_hours = 168
+refresh_cooldown_hours = 6
+
+# Per-visitor submit quota, and a global cap on live jobs so a burst
+# cannot commit the server to more collection than it can work through.
+rate_limit_requests = 10
+rate_limit_window_seconds = 600
+max_queue_depth = 50
+
+# Shown on the participation page for removal and correction requests.
+contact_email = ""

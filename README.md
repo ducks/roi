@@ -2,15 +2,18 @@
 
 **Return on Inference**
 
-**Did AI make you a 10x developer?**
+**Did AI make us 10x developers?**
 
-Compare your software engineering activity before and during the rise of
+Explore how software engineering activity has changed during the rise of
 AI-assisted development.
 
 ROI is a research platform, not a vanity statistics generator. It collects
 observable public engineering activity across the software development
 lifecycle, compares equivalent reporting periods, and reports multiple
 independent dimensions that are allowed to disagree with one another.
+
+Every analyzed account contributes to a growing research dataset, so the
+aggregate findings get more interesting as more people use it.
 
 It does not produce a productivity score, and it will not tell you that
 AI caused anything.
@@ -138,6 +141,29 @@ such.
 
 See `docs/methodology.md`.
 
+## Running the website
+
+```sh
+export ROI_GITHUB_TOKEN=$(gh auth token)
+make build
+./target/release/roi serve --bind 127.0.0.1:3000 --workers 1
+```
+
+Routes: `/` to submit a username, `/developer/{login}` for a report,
+`/research` for aggregate findings, `/methodology`, `/participate`, and
+`/healthz` for monitoring.
+
+Server-rendered HTML with HTMX for collection progress. HTMX is vendored
+and static assets are embedded in the binary, so there is no CDN
+dependency and a single file deploys. Dark mode is the default.
+
+Collection runs as a background worker in the same process. A restart is
+safe mid-collection: jobs are held by a time-bounded lease, so an
+interrupted job becomes claimable again rather than stranded.
+
+See `docs/deployment.md` for systemd, Caddy and backups, and
+`docs/operating-costs.md` for measured API and storage costs.
+
 ## Documentation
 
 - `docs/api-research.md` — what each API actually provides, verified
@@ -147,6 +173,11 @@ See `docs/methodology.md`.
 - `docs/architecture.md` — crate layout and the collection pipeline.
 - `docs/decisions.md` — decision log with the reasoning and the rejected
   alternative.
+- `docs/operating-costs.md` — measured API, time and storage costs, and
+  what they mean at 10, 100, 1,000 and 10,000 developers.
+- `docs/deployment.md` — single-server deployment, backups, monitoring.
+- `docs/privacy.md` — what is collected, the three participation states,
+  consent, and removal.
 - `case-study/findings.md` — the first real case study, including the
   methodological problems it exposed.
 
@@ -170,9 +201,12 @@ crates/
   roi-sources/   source adapters
   roi-identity/  evidence-based identity resolution
   roi-metrics/   metric catalog and period comparison
-  roi-analysis/  release association and report assembly
+  roi-analysis/  collection, release association, report assembly
+  roi-research/  aggregate dataset, eligibility, snapshots
+  roi-jobs/      durable queue, leases, API budgets
   roi-report/    Markdown, JSON and CSV rendering
   roi-cli/       command line interface
+  roi-web/       public web application
 ```
 
 ## Configuration
@@ -225,14 +259,18 @@ HTTP 200.
 
 ## Status
 
-The MVP collects GitHub and crates.io, resolves identities with evidence,
-deduplicates logical releases across channels, and generates CLI reports
-in four formats.
+Working: GitHub and crates.io collection, evidence-based identity
+resolution, release deduplication across channels, all seven report
+dimensions, a durable job queue with crash recovery and API budgeting,
+the public website with progress and drill-down, the research dataset
+with per-metric eligibility, and exports in JSON, CSV and Markdown from
+both the CLI and the web app.
 
-Not yet implemented: the web application, repository-level maintenance
-metrics, PyPI and npm manifest discovery, and the quality dimension. The
-metric catalog declares these with `implemented: false` so they appear in
-reports as unsupported rather than silently missing.
+Not yet implemented: GitHub OAuth ownership verification, the AI usage
+questionnaire, PyPI and npm manifest-based discovery, and the quality
+dimension. The metric catalog declares unimplemented metrics with
+`implemented: false`, so they appear in reports as unsupported rather
+than silently missing.
 
 ## License
 

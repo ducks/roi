@@ -226,7 +226,9 @@ pub fn eligibility_for_metric(
     for row in rows {
         let (eligible, reason, b, c) = row?;
         out.push(match (eligible, b, c) {
-            (1, Some(b), Some(c)) if b == 0.0 => Eligibility::ZeroBaseline { comparison: c },
+            // A stored baseline of exactly zero is the zero-baseline
+            // population, which has no multiplier.
+            (1, Some(0.0), Some(c)) => Eligibility::ZeroBaseline { comparison: c },
             (1, Some(b), Some(c)) => Eligibility::Eligible {
                 baseline: b,
                 comparison: c,

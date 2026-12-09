@@ -356,6 +356,10 @@ async fn main() -> Result<()> {
                         &config.user_agent,
                     )?)
                     .capabilities(),
+                    roi_sources::rubygems::RubyGemsAdapter::new(roi_sources::HttpClient::new(
+                        &config.user_agent,
+                    )?)
+                    .capabilities(),
                 ];
 
                 for c in caps {

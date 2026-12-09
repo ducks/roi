@@ -127,6 +127,39 @@ impl<'a> Collector<'a> {
             }
         };
 
+        // Read each repository's root manifests once. This is the
+        // reciprocal half of registry attribution: a package declaring a
+        // repository is one signal, and that repository declaring the
+        // package back is an independent second one.
+        //
+        // One request per repository, which is the same order of cost as
+        // the release pass already being made.
+        let mut declared_packages: Vec<String> = Vec::new();
+        for r in repos.iter().filter(|r| !r.is_fork) {
+            let Some((owner, name)) = r.name_with_owner.split_once('/') else {
+                continue;
+            };
+            match github.root_manifests(owner, name).await {
+                Ok(files) => {
+                    for f in files {
+                        if let Some(pkg) = roi_sources::github::manifest_package_name(&f) {
+                            declared_packages.push(pkg);
+                        }
+                    }
+                }
+                Err(e) => self.log(&format!(
+                    "{}: manifests unavailable: {e}",
+                    r.name_with_owner
+                )),
+            }
+        }
+        if !declared_packages.is_empty() {
+            self.log(&format!(
+                "repository manifests declare {} package(s)",
+                declared_packages.len()
+            ));
+        }
+
         for r in &repos {
             let id = self.store.put_repository(&RepoRecord {
                 platform: SourcePlatform::GitHub,
@@ -271,6 +304,33 @@ impl<'a> Collector<'a> {
                         self.store.put_coverage(
                             &developer_id,
                             SourcePlatform::Npm,
+                            *period,
+                            &coverage,
+                        )?;
+                    }
+                }
+            }
+        }
+
+        if self.config.enables("rubygems") {
+            match self
+                .collect_rubygems(login, &resolver, &developer_id, periods, &declared_packages)
+                .await
+            {
+                Ok(pkgs) => {
+                    discovery_notes.push(format!("rubygems: {} gems", pkgs.len()));
+                    self.log(&format!("rubygems: {} gems", pkgs.len()));
+                    packages.extend(pkgs);
+                }
+                Err(e) => {
+                    discovery_notes.push(format!("rubygems failed: {e}"));
+                    for period in periods {
+                        let coverage = Coverage::Unavailable {
+                            reason: e.to_string(),
+                        };
+                        self.store.put_coverage(
+                            &developer_id,
+                            SourcePlatform::RubyGems,
                             *period,
                             &coverage,
                         )?;
@@ -599,6 +659,144 @@ impl<'a> Collector<'a> {
         }
 
         Ok((all, written))
+    }
+
+    /// Collect gems owned by an account.
+    ///
+    /// Like npm, RubyGems records no per-version publisher, so
+    /// attribution rests on ownership and requires an explicit mapping
+    /// before it counts toward headline figures.
+    async fn collect_rubygems(
+        &mut self,
+        login: &str,
+        resolver: &Resolver,
+        developer_id: &str,
+        periods: &[Period],
+        declared_packages: &[String],
+    ) -> Result<Vec<PackageMetadata>> {
+        use roi_sources::rubygems::RubyGemsAdapter;
+
+        let http = HttpClient::new(&self.config.user_agent)?;
+        let adapter = RubyGemsAdapter::new(http);
+
+        let link =
+            resolver.resolve_unasserted_registry(SourcePlatform::RubyGems, login, Utc::now());
+        let gems = adapter.gems_for_owner(login).await?;
+        self.log(&format!(
+            "rubygems identity: {} ({}), {} gems found",
+            login,
+            link.confidence.label(),
+            gems.len()
+        ));
+
+        if gems.is_empty() {
+            for period in periods {
+                self.store.put_coverage(
+                    developer_id,
+                    SourcePlatform::RubyGems,
+                    *period,
+                    &Coverage::ObservedZero,
+                )?;
+            }
+            return Ok(Vec::new());
+        }
+
+        // RubyGems asserts nothing verifiable linking the account to a
+        // forge identity, so a name match alone does not attribute a gem.
+        // But a gem declaring a repository the developer demonstrably
+        // owns is real evidence, so each gem is judged on its own
+        // rather than the whole registry being rejected up front.
+        let account_confirmed = link.confidence.counts_by_default();
+        let owned_owners = [login.to_string()];
+
+        let mut all = Vec::new();
+        let mut unattributed = 0usize;
+
+        for gem in &gems {
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            let meta = match adapter.gem_versions(&gem.name).await {
+                Ok(m) => m,
+                Err(e) => {
+                    self.log(&format!("rubygems {}: {e}", gem.name));
+                    continue;
+                }
+            };
+
+            // Per-gem evidence. A repository the developer owns
+            // declaring this exact package is independent corroboration
+            // of the package declaring that repository, and two
+            // independent signals are what justify counting it.
+            let declared_back = declared_packages
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(&meta.name));
+
+            // Either the account itself is confirmed, or the package and
+            // an owned repository declare each other, which is two
+            // independent signals.
+            let corroborated =
+                account_confirmed || (declared_back && meta.declared_repo_slug().is_some());
+
+            let confidence = if corroborated {
+                Confidence::StronglySupported
+            } else {
+                resolver.package_confidence(&meta, &owned_owners, Utc::now())
+            };
+
+            if declared_back {
+                self.log(&format!(
+                    "rubygems {}: corroborated by a manifest in an owned repository",
+                    meta.name
+                ));
+            }
+
+            if !confidence.counts_by_default() {
+                unattributed += 1;
+                self.log(&format!(
+                    "rubygems {} not attributed ({})",
+                    meta.name,
+                    confidence.label()
+                ));
+                continue;
+            }
+
+            let events = meta.to_events(&[login.to_string()], confidence, Utc::now());
+            self.store.put_events(&events)?;
+            self.store.put_package(
+                SourcePlatform::RubyGems,
+                &meta.name,
+                meta.declared_repository.as_deref(),
+                meta.first_published_at(),
+            )?;
+            all.push(meta);
+        }
+
+        for period in periods {
+            let coverage = if all.is_empty() {
+                // Gems exist but none could be attributed. That is
+                // unresolved attribution, not an observed zero.
+                Coverage::UnresolvedAttribution {
+                    note: format!(
+                        "{} RubyGems package(s) found under the name '{}', but none could be \
+                         linked to the GitHub account with sufficient confidence; supply an \
+                         explicit mapping to include them",
+                        gems.len(),
+                        login
+                    ),
+                }
+            } else if unattributed > 0 {
+                Coverage::Partial {
+                    note: format!(
+                        "{unattributed} of {} gems could not be attributed to this account",
+                        gems.len()
+                    ),
+                }
+            } else {
+                Coverage::Complete
+            };
+            self.store
+                .put_coverage(developer_id, SourcePlatform::RubyGems, *period, &coverage)?;
+        }
+        Ok(all)
     }
 
     async fn collect_npm(

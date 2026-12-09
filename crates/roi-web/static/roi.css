@@ -100,16 +100,38 @@ header.site {
 
 header.site nav { display: flex; gap: 1.25rem; margin-left: auto; flex-wrap: wrap; font-size: 0.92rem; }
 
+/* The generic button rule below sets padding, font and display, which
+ * this inherits. Without resetting them the fixed 2rem box is stretched
+ * by the padding and the glyph is clipped. Properties are reset
+ * explicitly rather than relying on source order. */
 .theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
   background: transparent;
-  border: 1px solid var(--border-strong);
+  border: 1px solid transparent;
+  border-radius: 6px;
   color: var(--fg-muted);
-  border-radius: 4px;
-  width: 2rem; height: 2rem;
+  font-size: 1.05rem;
+  line-height: 1;
   cursor: pointer;
-  font-size: 1rem;
+  transition: color 0.12s ease, background-color 0.12s ease;
 }
-.theme-toggle:hover { color: var(--fg); border-color: var(--accent); }
+.theme-toggle:hover {
+  color: var(--fg);
+  background: var(--bg-raised);
+}
+.theme-toggle:focus-visible {
+  border-color: var(--accent);
+}
+
+/* Show the theme the button switches *to*, not the current one. */
+.theme-toggle .icon-dark { display: none; }
+[data-theme="light"] .theme-toggle .icon-light { display: none; }
+[data-theme="light"] .theme-toggle .icon-dark { display: inline; }
 
 main {
   max-width: 1040px;

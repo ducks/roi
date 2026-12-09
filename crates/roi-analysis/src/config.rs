@@ -43,6 +43,7 @@ impl Default for Config {
                 "crates.io".into(),
                 "npm".into(),
                 "pypi".into(),
+                "rubygems".into(),
             ],
             default_baseline: 2025,
             default_comparison: 2026,
@@ -84,6 +85,7 @@ mod tests {
         assert!(c.enables("crates.io"));
         assert!(c.enables("npm"));
         assert!(c.enables("pypi"));
+        assert!(c.enables("rubygems"));
         assert!(!c.enables("hex"));
     }
 

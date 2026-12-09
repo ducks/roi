@@ -78,10 +78,11 @@ pub fn build_report(
     // usable when at least one registry succeeded, and the registries that
     // did not contribute are named in the coverage note instead.
     let reg_cov = |p: Period| {
-        const REGISTRIES: [SourcePlatform; 3] = [
+        const REGISTRIES: [SourcePlatform; 4] = [
             SourcePlatform::CratesIo,
             SourcePlatform::Npm,
             SourcePlatform::PyPI,
+            SourcePlatform::RubyGems,
         ];
         let states: Vec<(SourcePlatform, Coverage)> = REGISTRIES
             .into_iter()
@@ -393,6 +394,7 @@ pub fn build_report(
         SourcePlatform::CratesIo,
         SourcePlatform::Npm,
         SourcePlatform::PyPI,
+        SourcePlatform::RubyGems,
     ] {
         builder = builder.source_coverage(
             platform,

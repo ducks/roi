@@ -6,7 +6,7 @@
 database = "roi.db"
 user_agent = "roi/0.1 (+https://github.com/ducks/roi)"
 
-sources = ["github", "crates.io", "npm", "pypi"]
+sources = ["github", "crates.io", "npm", "pypi", "rubygems"]
 
 default_baseline = 2025
 default_comparison = 2026

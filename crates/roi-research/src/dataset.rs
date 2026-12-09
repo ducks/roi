@@ -258,6 +258,20 @@ pub struct DirectoryEntry {
     /// Whether the owner opted into public discovery. Distinct from
     /// being listed, so a participant can be marked as such.
     pub opted_in: bool,
+    /// How many catalog metrics this account has comparable data for.
+    ///
+    /// A coverage figure, not an achievement: it says how much of the
+    /// report is answerable, not how much the developer did. An account
+    /// with thin history scores low here regardless of its activity.
+    pub metrics_comparable: i64,
+    /// Commits authored in the comparison period, where comparable.
+    ///
+    /// Shown because it is the figure a visitor most expects, and
+    /// because a directory with no numbers gives no sense of whether an
+    /// account is worth opening. Deliberately the raw period count
+    /// rather than a change multiplier: a multiplier column sorts into a
+    /// ranking of who improved most, which is a stated non-goal.
+    pub commits_comparison: Option<f64>,
 }
 
 /// Accounts in the public directory, newest analysis first.
@@ -274,7 +288,14 @@ pub fn directory(conn: &Connection, limit: i64, offset: i64) -> Result<Vec<Direc
         "SELECT a.current_login,
                 a.last_analyzed_at,
                 p.owner_verified_at IS NOT NULL AS verified,
-                COALESCE(r.consent_public_profile, 0) AS opted_in
+                COALESCE(r.consent_public_profile, 0) AS opted_in,
+                (SELECT COUNT(*) FROM research_eligibility e
+                  WHERE e.canonical_id = a.id AND e.eligible = 1) AS comparable,
+                (SELECT e.comparison_value FROM research_eligibility e
+                  WHERE e.canonical_id = a.id
+                    AND e.metric_id = 'commits_authored'
+                    AND e.eligible = 1
+                  LIMIT 1) AS commits
          FROM canonical_accounts a
          LEFT JOIN account_provenance p ON p.canonical_id = a.id
          LEFT JOIN research_participants r
@@ -297,6 +318,8 @@ pub fn directory(conn: &Connection, limit: i64, offset: i64) -> Result<Vec<Direc
                 .map(|d| d.with_timezone(&Utc)),
             owner_verified: r.get::<_, i64>(2)? != 0,
             opted_in: r.get::<_, i64>(3)? != 0,
+            metrics_comparable: r.get(4)?,
+            commits_comparison: r.get(5)?,
         })
     })?;
     Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -707,6 +730,9 @@ mod tests {
         // Neither has verified ownership or opted in, and the directory
         // must not imply otherwise.
         assert!(entries.iter().all(|e| !e.owner_verified && !e.opted_in));
+        // No analysis yet, so no figures to show.
+        assert!(entries.iter().all(|e| e.metrics_comparable == 0));
+        assert!(entries.iter().all(|e| e.commits_comparison.is_none()));
     }
 
     #[test]
@@ -794,6 +820,97 @@ mod tests {
         assert!(
             !e.opted_in,
             "withdrawal must take effect on the directory listing"
+        );
+    }
+
+    #[test]
+    fn directory_figures_come_from_recorded_eligibility() {
+        let s = store();
+        let conn = s.connection();
+        let id = upsert_account(
+            conn,
+            "github",
+            "1",
+            "ducks",
+            None,
+            Provenance::VisitorSubmitted,
+        )
+        .unwrap();
+        let b = Period::calendar_year(2025);
+        let c = Period::calendar_year(2026);
+
+        put_eligibility(
+            conn,
+            id,
+            "commits_authored",
+            b,
+            c,
+            &Eligibility::Eligible {
+                baseline: 1364.0,
+                comparison: 8552.0,
+            },
+        )
+        .unwrap();
+        put_eligibility(
+            conn,
+            id,
+            "unique_logical_releases",
+            b,
+            c,
+            &Eligibility::Eligible {
+                baseline: 18.0,
+                comparison: 528.0,
+            },
+        )
+        .unwrap();
+        // An ineligible metric must not count toward coverage.
+        put_eligibility(
+            conn,
+            id,
+            "ci_success_rate",
+            b,
+            c,
+            &Eligibility::Ineligible(crate::eligibility::IneligibilityReason::Unsupported {
+                detail: "not implemented".into(),
+            }),
+        )
+        .unwrap();
+
+        let e = &directory(conn, 50, 0).unwrap()[0];
+        assert_eq!(e.metrics_comparable, 2);
+        assert_eq!(e.commits_comparison, Some(8552.0));
+    }
+
+    #[test]
+    fn an_account_without_commit_data_shows_no_commit_figure() {
+        let s = store();
+        let conn = s.connection();
+        let id = upsert_account(
+            conn,
+            "github",
+            "1",
+            "quiet",
+            None,
+            Provenance::VisitorSubmitted,
+        )
+        .unwrap();
+        put_eligibility(
+            conn,
+            id,
+            "commits_authored",
+            Period::calendar_year(2025),
+            Period::calendar_year(2026),
+            &Eligibility::Ineligible(crate::eligibility::IneligibilityReason::MissingData {
+                detail: "github unavailable".into(),
+            }),
+        )
+        .unwrap();
+
+        let e = &directory(conn, 50, 0).unwrap()[0];
+        assert_eq!(e.metrics_comparable, 0);
+        assert!(
+            e.commits_comparison.is_none(),
+            "missing data must not render as zero"
         );
     }
 

@@ -16,15 +16,25 @@ pub struct PackageVersion {
     /// Lifetime downloads at collection time, where exposed. Never a
     /// period figure.
     pub downloads: Option<u64>,
+    /// Prerelease status as stated by the registry, where it says.
+    ///
+    /// RubyGems reports this directly. The others leave it to be
+    /// inferred from the version string, which is a heuristic and can be
+    /// wrong for unconventional schemes.
+    pub prerelease_override: Option<bool>,
 }
 
 impl PackageVersion {
-    /// Whether the version string denotes a prerelease.
+    /// Whether this version is a prerelease.
     ///
-    /// Uses the semver convention of a hyphenated suffix. The reference
-    /// account's date-based versions such as `20261024.0.0` are correctly
-    /// read as stable.
+    /// Prefers the registry's own statement where it makes one, falling
+    /// back to the semver convention of a hyphenated suffix. The
+    /// reference account's date-based versions such as `20261024.0.0`
+    /// are correctly read as stable.
     pub fn is_prerelease(&self) -> bool {
+        if let Some(stated) = self.prerelease_override {
+            return stated;
+        }
         let v = self.version.split('+').next().unwrap_or(&self.version);
         v.contains('-')
             || v.contains("alpha")
@@ -206,6 +216,7 @@ mod tests {
             yanked: false,
             published_by: by.map(|s| s.to_string()),
             downloads: Some(499),
+            prerelease_override: None,
         }
     }
 
@@ -373,6 +384,29 @@ mod tests {
             let s = version(v, at(2026, 1, 1), None);
             assert!(!s.is_prerelease(), "{v} should be stable");
         }
+    }
+
+    #[test]
+    fn a_registrys_own_prerelease_statement_beats_the_string_heuristic() {
+        // RubyGems states this directly. Its answer must win, including
+        // when it contradicts what the version string suggests.
+        let mut stated_stable = version("1.0.0-alpha", at(2026, 1, 1), None);
+        stated_stable.prerelease_override = Some(false);
+        assert!(
+            !stated_stable.is_prerelease(),
+            "the registry says stable, so the hyphen heuristic must not override it"
+        );
+
+        let mut stated_pre = version("1.0.0", at(2026, 1, 1), None);
+        stated_pre.prerelease_override = Some(true);
+        assert!(stated_pre.is_prerelease());
+    }
+
+    #[test]
+    fn without_a_statement_the_string_heuristic_still_applies() {
+        let v = version("1.0.0-rc.1", at(2026, 1, 1), None);
+        assert!(v.prerelease_override.is_none());
+        assert!(v.is_prerelease());
     }
 
     #[test]

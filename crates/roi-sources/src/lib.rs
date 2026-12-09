@@ -16,6 +16,7 @@ pub mod http;
 pub mod npm;
 pub mod pypi;
 pub mod registry;
+pub mod rubygems;
 
 pub use adapter::{
     AuthRequirement, CollectionOutcome, HistoricalCoverage, SourceAdapter, SourceCapabilities,

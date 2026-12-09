@@ -23,6 +23,8 @@
   <thead>
     <tr>
       <th scope="col">Account</th>
+      <th scope="col" class="num">Commits</th>
+      <th scope="col" class="num">Metrics covered</th>
       <th scope="col">Last analyzed</th>
       <th scope="col">Status</th>
     </tr>
@@ -31,6 +33,8 @@
     {% for e in entries %}
     <tr>
       <th scope="row"><a href="/developer/{{ e.login }}">{{ e.login }}</a></th>
+      <td class="num">{{ e.commits }}</td>
+      <td class="num">{{ e.metrics_comparable }} of {{ e.metrics_total }}</td>
       <td>{{ e.analyzed_at }}</td>
       <td>
         {% if e.opted_in %}<span class="tag">research participant</span>
@@ -42,6 +46,13 @@
   </tbody>
 </table>
 
+<p class="fine">
+  Commits are the count for {{ comparison_label }}.
+  "Metrics covered" is how much of the report is answerable for an
+  account, not how much the developer did. An account with little public
+  history scores low regardless of its activity.
+</p>
+
 {% if has_more %}
 <p><a href="/directory?offset={{ next_offset }}">Next page</a></p>
 {% endif %}
@@ -51,9 +62,10 @@
 {% endif %}
 
 <p class="fine">
-  This list is deliberately unranked and shows no metrics. ROI does not
-  rank developers, and a browsable column of multipliers beside names
-  would do exactly that. To see an account's figures, open its report.
+  This list is unranked and shows no change multipliers. ROI does not
+  rank developers, and a sortable column of multipliers beside names
+  would do exactly that. The commit count is a raw period figure, not a
+  measure of productivity. Open a report for the full comparison.
 </p>
 <p class="fine">
   Removal requests and corrections: see

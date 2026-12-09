@@ -15,6 +15,7 @@ from documentation. The verification commands and raw findings are in
 | crates.io | none | complete | yes | implemented |
 | npm | none | complete | no | discovery implemented, attribution needs a mapping |
 | PyPI | none | complete | no | needs manifest discovery |
+| RubyGems | none | complete | no | implemented |
 
 ## GitHub
 
@@ -134,13 +135,44 @@ zero.
 - The `author` field is free text and is not a reliable identifier.
 - `project_urls` values may be null.
 
+## RubyGems
+
+No authentication. Sits between crates.io and npm in attribution
+strength: it has an owner listing like crates.io, but no per-version
+publisher, so attribution rests on ownership like npm.
+
+**Endpoints used:**
+
+- `GET /api/v1/owners/{login}/gems.json` — gems owned by an account.
+  Returns `[]` with HTTP 200 for an account with no gems, which is an
+  observed zero rather than an error.
+- `GET /api/v1/gems/{name}.json` — `source_code_uri` and `homepage_uri`
+- `GET /api/v1/versions/{name}.json` — every version with `created_at`,
+  `downloads_count` and a native `prerelease` flag. Verified on `rails`:
+  523 versions.
+
+**Better than the others in one respect:** prerelease status is stated
+directly rather than inferred from the version string, so an
+unconventional versioning scheme cannot be misread. ROI prefers a
+registry's own statement over its heuristic wherever one is offered.
+
+**Known limits:**
+
+- No per-version publisher, so attribution is as weak as npm.
+- A yanked version disappears from the versions listing entirely, so
+  yanks cannot be counted at all.
+- Downloads are lifetime totals with no historical series.
+- `homepage_uri` is often a documentation site, so `source_code_uri` is
+  preferred and a homepage is accepted only when it parses as a
+  repository.
+
 ## Planned
 
 The adapter interface accommodates these without changes to the event
 model. None are implemented.
 
 GitLab, Codeberg, self-hosted Forgejo and Gitea, local Git repositories,
-RubyGems, the Go module proxy, Maven Central, NuGet, Docker Hub, GitHub
+The Go module proxy, Maven Central, NuGet, Docker Hub, GitHub
 Container Registry, Packagist, Hex, Nixpkgs, CI/CD platforms,
 user-supplied activity exports, and AI inference usage exports from
 OpenRouter, OpenAI, Anthropic and local agent harnesses.

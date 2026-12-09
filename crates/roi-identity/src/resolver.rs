@@ -347,6 +347,7 @@ mod tests {
                 yanked: false,
                 published_by: publisher.map(|s| s.to_string()),
                 downloads: None,
+                prerelease_override: None,
             }],
         }
     }

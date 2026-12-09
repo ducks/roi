@@ -377,6 +377,47 @@ impl GitHubAdapter {
             .collect()
     }
 
+    /// Which package manifests a repository contains at its root.
+    ///
+    /// This is the reciprocal half of registry attribution. A package
+    /// declaring a repository is one signal; that repository declaring
+    /// the package back is a second, independent one, and two
+    /// independent signals are what promote an inferred match to
+    /// strongly supported.
+    ///
+    /// Uses the Git tree rather than one request per candidate path, so
+    /// the cost is a single request regardless of how many ecosystems
+    /// are checked.
+    pub async fn root_manifests(
+        &self,
+        owner: &str,
+        name: &str,
+    ) -> Result<Vec<String>, SourceError> {
+        let q = serde_json::json!({
+            "query": ROOT_TREE_QUERY,
+            "variables": { "owner": owner, "name": name }
+        });
+        let resp: GraphQlResponse<TreeData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+
+        let Some(entries) = resp
+            .into_data()?
+            .repository
+            .and_then(|r| r.object)
+            .map(|o| o.entries)
+        else {
+            // An empty repository has no tree, which is not an error.
+            return Ok(Vec::new());
+        };
+
+        Ok(entries
+            .into_iter()
+            .filter(|e| e.entry_type == "blob")
+            .map(|e| e.name)
+            .filter(|n| is_package_manifest(n))
+            .collect())
+    }
+
     /// Build a repository-scoped commit event.
     ///
     /// Uses [`EventKind::RepositoryCommitsAttributed`] so it can never be
@@ -836,6 +877,64 @@ query($owner:String!, $name:String!, $cursor:String) {
 }
 "#;
 
+#[derive(Debug, Deserialize)]
+pub struct TreeData {
+    pub repository: Option<TreeRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TreeRepo {
+    pub object: Option<TreeObject>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TreeObject {
+    #[serde(default)]
+    pub entries: Vec<TreeEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct TreeEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub entry_type: String,
+}
+
+pub const ROOT_TREE_QUERY: &str = r#"
+query($owner:String!, $name:String!) {
+  repository(owner:$owner, name:$name) {
+    object(expression: "HEAD:") {
+      ... on Tree { entries { name type } }
+    }
+  }
+}
+"#;
+
+/// Whether a filename is a package manifest ROI understands.
+///
+/// Gemspecs carry the distribution name in the filename itself, so any
+/// `.gemspec` counts. The others have fixed names.
+pub fn is_package_manifest(filename: &str) -> bool {
+    let lower = filename.to_ascii_lowercase();
+    lower.ends_with(".gemspec")
+        || matches!(
+            lower.as_str(),
+            "cargo.toml" | "package.json" | "pyproject.toml" | "setup.py" | "setup.cfg"
+        )
+}
+
+/// The distribution name a manifest filename declares, where the
+/// filename itself carries it.
+///
+/// Only gemspecs do this. The rest need their contents parsed, which is
+/// a further request, so they return None here.
+pub fn manifest_package_name(filename: &str) -> Option<String> {
+    filename
+        .strip_suffix(".gemspec")
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_string())
+}
+
 pub const REPO_COMMITS_QUERY: &str = r#"
 query($owner:String!, $name:String!, $authorId:ID!, $since:GitTimestamp!, $until:GitTimestamp!) {
   repository(owner:$owner, name:$name) {
@@ -1165,6 +1264,96 @@ mod tests {
         }
         // The distinction must be legible in the evidence.
         assert!(e.evidence[0].source_ref.contains("683 of 900"));
+    }
+
+    #[test]
+    fn recognises_the_manifests_roi_understands() {
+        for f in [
+            "Cargo.toml",
+            "package.json",
+            "pyproject.toml",
+            "setup.py",
+            "yaml-janitor.gemspec",
+            "rails.gemspec",
+        ] {
+            assert!(is_package_manifest(f), "{f} should be recognised");
+        }
+        for f in ["README.md", "Gemfile", "Gemfile.lock", "src", "gemspec"] {
+            assert!(!is_package_manifest(f), "{f} should not be recognised");
+        }
+    }
+
+    #[test]
+    fn a_gemspec_filename_carries_its_distribution_name() {
+        // The real case: ducks/yaml-janitor contains yaml-janitor.gemspec,
+        // which names the gem without needing the file's contents.
+        assert_eq!(
+            manifest_package_name("yaml-janitor.gemspec").as_deref(),
+            Some("yaml-janitor")
+        );
+        // Other manifests need their contents parsed.
+        assert!(manifest_package_name("Cargo.toml").is_none());
+        assert!(manifest_package_name(".gemspec").is_none());
+    }
+
+    #[test]
+    fn parses_a_root_tree_and_keeps_only_manifests() {
+        let body = r#"{"data":{"repository":{"object":{"entries":[
+            {"name":"README.md","type":"blob"},
+            {"name":"Gemfile","type":"blob"},
+            {"name":"yaml-janitor.gemspec","type":"blob"},
+            {"name":"lib","type":"tree"},
+            {"name":"Cargo.toml","type":"blob"}
+        ]}}}}"#;
+        let resp: GraphQlResponse<TreeData> = serde_json::from_str(body).unwrap();
+        let entries = resp
+            .into_data()
+            .unwrap()
+            .repository
+            .unwrap()
+            .object
+            .unwrap()
+            .entries;
+        let manifests: Vec<&str> = entries
+            .iter()
+            .filter(|e| e.entry_type == "blob")
+            .map(|e| e.name.as_str())
+            .filter(|n| is_package_manifest(n))
+            .collect();
+        assert_eq!(manifests, vec!["yaml-janitor.gemspec", "Cargo.toml"]);
+    }
+
+    #[test]
+    fn a_directory_named_like_a_manifest_is_not_one() {
+        // Filtering on blob type stops a directory called Cargo.toml
+        // from being read as a manifest.
+        let body = r#"{"data":{"repository":{"object":{"entries":[
+            {"name":"Cargo.toml","type":"tree"}
+        ]}}}}"#;
+        let resp: GraphQlResponse<TreeData> = serde_json::from_str(body).unwrap();
+        let entries = resp
+            .into_data()
+            .unwrap()
+            .repository
+            .unwrap()
+            .object
+            .unwrap()
+            .entries;
+        assert!(entries.iter().all(|e| e.entry_type != "blob"));
+    }
+
+    #[test]
+    fn an_empty_repository_has_no_tree_and_is_not_an_error() {
+        let body = r#"{"data":{"repository":{"object":null}}}"#;
+        let resp: GraphQlResponse<TreeData> = serde_json::from_str(body).unwrap();
+        assert!(
+            resp.into_data()
+                .unwrap()
+                .repository
+                .unwrap()
+                .object
+                .is_none()
+        );
     }
 
     #[test]

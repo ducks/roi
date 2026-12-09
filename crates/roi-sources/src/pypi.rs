@@ -127,6 +127,7 @@ fn parse_project(name: &str, resp: ProjectResponse) -> PackageMetadata {
             yanked,
             published_by: None,
             downloads: None,
+            prerelease_override: None,
         });
     }
     versions.sort_by_key(|v| v.published_at);

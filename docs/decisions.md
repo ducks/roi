@@ -326,3 +326,50 @@ imply consent that was never given.
 
 Removal is verified to drop an account from both the listing and the
 count on the next request.
+
+### D27. Repository manifests supply the reciprocal attribution signal
+
+`GitHubAdapter::root_manifests` reads each repository's root tree and
+keeps the package manifests. A gemspec names its gem in the filename, so
+no further request is needed to learn what the repository declares.
+
+This closes a real gap found live. The gem `yaml-janitor` declares
+`github.com/ducks/yaml-janitor`, a repository the developer owns, but a
+package declaring a repository is one signal and D5 never promotes a
+single inferred signal. The repository's `yaml-janitor.gemspec` declares
+the gem back, which is an independent second signal and exactly the
+corroboration the confidence rule was designed to reward.
+
+Before this, the gem was correctly refused as `Inferred`. After it, the
+same gem is attributed as `StronglySupported` on evidence rather than on
+a relaxed rule.
+
+Cost is one request per repository, the same order as the release pass.
+The tree is read once rather than probing each candidate path, so adding
+further ecosystems costs nothing extra.
+
+### D28. A registry's own prerelease flag beats the string heuristic
+
+`PackageVersion::prerelease_override` carries a registry's explicit
+statement, and `is_prerelease` prefers it over parsing the version
+string.
+
+RubyGems reports prerelease status directly. Inferring it from a hyphen
+is a heuristic that is wrong for unconventional schemes, and discarding a
+registry's own answer in favour of guessing would be perverse. Registries
+that say nothing keep the heuristic.
+
+### D29. The directory shows a period count, not a multiplier
+
+Each directory row carries commits in the comparison period and how many
+catalog metrics the account has comparable data for.
+
+A directory with no numbers gives a visitor no sense of whether an
+account is worth opening. But a change multiplier beside a name is a
+ranking, which is a stated non-goal, so the figure shown is the raw
+period count instead. "Metrics covered" is labelled on the page as
+coverage rather than achievement, because an account with thin public
+history scores low regardless of how much its owner did.
+
+Missing data renders as "not available" rather than zero, consistent
+with D3.

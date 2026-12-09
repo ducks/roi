@@ -120,6 +120,7 @@ fn parse_packument(name: &str, p: Packument) -> PackageMetadata {
             yanked: !p.versions.contains_key(version),
             published_by: None,
             downloads: None,
+            prerelease_override: None,
         })
         .collect();
 

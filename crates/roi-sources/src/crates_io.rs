@@ -151,6 +151,7 @@ fn parse_crate_detail(name: &str, resp: CrateDetailResponse) -> PackageMetadata 
             yanked: v.yanked,
             published_by: v.published_by.and_then(|p| p.login),
             downloads: Some(v.downloads),
+            prerelease_override: None,
         })
         .collect();
 

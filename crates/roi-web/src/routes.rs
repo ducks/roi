@@ -670,6 +670,7 @@ async fn export_markdown(
 #[template(path = "directory.html")]
 struct DirectoryPage {
     site_name: String,
+    comparison_label: String,
     total: i64,
     entries: Vec<DirectoryRow>,
     offset: i64,
@@ -683,6 +684,13 @@ struct DirectoryRow {
     analyzed_at: String,
     owner_verified: bool,
     opted_in: bool,
+    /// How much of the report is answerable for this account.
+    metrics_comparable: i64,
+    metrics_total: usize,
+    /// Commits in the comparison period, or a coverage word when there
+    /// is no comparable figure. Never a zero standing in for missing
+    /// data.
+    commits: String,
 }
 
 #[derive(Deserialize)]
@@ -719,6 +727,12 @@ async fn directory(
                 .unwrap_or_else(|| "unknown".into()),
             owner_verified: e.owner_verified,
             opted_in: e.opted_in,
+            metrics_comparable: e.metrics_comparable,
+            metrics_total: roi_metrics::catalog().len(),
+            commits: match e.commits_comparison {
+                Some(v) => roi_report::format_integer(v as i64),
+                None => "not available".into(),
+            },
         })
         .collect();
 
@@ -726,6 +740,7 @@ async fn directory(
 
     render(DirectoryPage {
         site_name: state.config.site_name.clone(),
+        comparison_label: state.config.period_pair().comparison.label(),
         total,
         entries: rows,
         offset,

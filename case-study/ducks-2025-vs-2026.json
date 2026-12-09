@@ -12,7 +12,7 @@
   "comparison_label": "2026-01-01 to 2026-12-09",
   "alignment": "year_to_date",
   "period_warning": null,
-  "generated_at": "2026-12-09T17:48:38.483623266Z",
+  "generated_at": "2026-12-09T18:13:53.589373065Z",
   "methodology_version": 1,
   "event_schema_version": 1,
   "sections": [
@@ -363,10 +363,9 @@
           "id": "external_contributions",
           "title": "Repositories contributed to but not owned",
           "baseline": {
-            "value": null,
+            "value": 0.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "observed_zero"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
@@ -374,24 +373,24 @@
             }
           },
           "comparison": {
-            "value": null,
+            "value": 0.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
               "end": "2026-12-09T00:00:00Z"
             }
           },
-          "change": "n/a",
-          "absolute_change": null,
+          "change": "no activity",
+          "absolute_change": 0.0,
           "percent_change": null,
-          "normalized_change": "n/a",
+          "normalized_change": "no activity",
           "direction": "higher_is_more",
           "coverage": {
-            "state": "unsupported",
-            "reason": "no data was collected for this metric in this run"
+            "state": "partial",
+            "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
           },
           "definition": "Distinct repositories outside the developer's own account receiving at least one commit or merged pull request from them.",
           "provenance": "GraphQL commitContributionsByRepository, filtered to other owners.",
@@ -800,10 +799,9 @@
           "id": "older_projects_maintained",
           "title": "Pre-existing projects receiving meaningful updates",
           "baseline": {
-            "value": null,
+            "value": 2.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "complete"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
@@ -811,24 +809,24 @@
             }
           },
           "comparison": {
-            "value": null,
+            "value": 22.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
               "end": "2026-12-09T00:00:00Z"
             }
           },
-          "change": "n/a",
-          "absolute_change": null,
-          "percent_change": null,
-          "normalized_change": "n/a",
+          "change": "11.0x",
+          "absolute_change": 20.0,
+          "percent_change": 1000.0,
+          "normalized_change": "11.0x",
           "direction": "higher_is_more",
           "coverage": {
-            "state": "unsupported",
-            "reason": "no data was collected for this metric in this run"
+            "state": "partial",
+            "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
           },
           "definition": "Repositories created before the period that received at least three non-bot commits from the developer during it.",
           "provenance": "Author-filtered per-repository history, excluding bot actors.",
@@ -838,10 +836,9 @@
           "id": "new_to_maintained_ratio",
           "title": "New projects per maintained project",
           "baseline": {
-            "value": null,
+            "value": 13.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "complete"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
@@ -849,24 +846,24 @@
             }
           },
           "comparison": {
-            "value": null,
+            "value": 4.454545454545454,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
               "end": "2026-12-09T00:00:00Z"
             }
           },
-          "change": "n/a",
-          "absolute_change": null,
-          "percent_change": null,
-          "normalized_change": "n/a",
+          "change": "0.3x",
+          "absolute_change": -8.545454545454547,
+          "percent_change": -65.73426573426573,
+          "normalized_change": "0.3x",
           "direction": "neutral",
           "coverage": {
-            "state": "unsupported",
-            "reason": "no data was collected for this metric in this run"
+            "state": "partial",
+            "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
           },
           "definition": "Repositories created in the period divided by pre-existing repositories receiving meaningful updates.",
           "provenance": "Derived from repositories_created and older_projects_maintained.",
@@ -1325,6 +1322,7 @@
     "Confounding factors not visible in this data include employment changes, shifts between public and private work, pre-existing growth trends, changes in responsibilities, repository transfers, automated release pipelines, monorepo adoption, squash merging and changes in commit or release conventions.",
     "Any AI usage or inference spending shown is self-reported. ROI never infers AI use from activity levels, commit messages or coding style.",
     "Metrics are independent and may disagree with one another. There is deliberately no single productivity score.",
+    "0 of the developer's repositories are archived in total. ROI does not yet collect archive timestamps, so projects archived during a specific period cannot be counted.",
     "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-09. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
   ]
 }

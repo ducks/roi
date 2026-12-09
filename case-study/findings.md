@@ -33,6 +33,8 @@ of automation and of a near-empty baseline rather than of engineering.
 | Package versions published | 0 | 193 | new |
 | Packages first published | 0 | 23 | new |
 | Distribution channels used | 1 | 2 | 2.0x |
+| Pre-existing projects maintained | 2 | 22 | 11.0x |
+| New projects per maintained project | 13.0 | 4.5 | 0.3x |
 
 The 2024 baseline is almost empty: 33 commits across 10 active days, and
 no repositories created. Comparing 2024 to 2025 produces a 51.6x commit
@@ -105,15 +107,49 @@ repository-creation multiplier of 3.8x and the distribution figures are
 measuring different things, and that creating a repository has become
 cheap enough that it is a weak signal of completed work.
 
-## Finding 4: the measurements disagree
+## Finding 4: maintenance improved, against expectation
+
+The premise going in was that a developer shipping 3.8x more
+repositories would be spreading themselves thinner. The data says the
+opposite.
+
+| | 2025 | 2026 |
+|---|---:|---:|
+| Pre-existing projects receiving meaningful updates | 2 | 22 |
+| New projects per maintained project | 13.0 | 4.5 |
+
+"Meaningful" here is at least three non-bot commits from the developer,
+in a repository that already existed when the period began. The
+threshold exists so a single automated dependency bump cannot qualify a
+project as maintained.
+
+In 2025 this developer created 13 repositories for every pre-existing
+project they meaningfully updated. In 2026 that fell to 4.5. More was
+created, but much more was also maintained, and the ratio of creation to
+upkeep improved by roughly a factor of three.
+
+This is the clearest case in the study of a metric contradicting the
+expected narrative. It is also the metric that required the most work to
+measure: GitHub's period totals say how much happened but not where, so
+answering it needed an author-filtered query against each of 157
+repositories for each period.
+
+Two caveats. Twenty-two maintained projects out of the 52 non-fork
+repositories that predate 2026 still leaves more than half untouched. And no repository in
+this account has ever been archived, so nothing has been deliberately
+closed out either.
+
+## Finding 5: the measurements disagree
 
 | View | Multiplier |
 |---|---:|
+| New projects per maintained project | 0.3x (improved) |
 | Active days | 2.3x |
 | Commits per active day | 2.8x |
-| Commits | 6.3x |
 | Repositories created | 3.8x |
+| Commits | 6.3x |
 | Releases, humans only | 7.0x |
+| Pre-existing projects maintained | 11.0x |
 | Releases, all authors | 17.4x |
 | Package versions | new, from zero |
 
@@ -156,14 +192,11 @@ exact while per-day figures are estimates. Each event's evidence says so.
 Getting true dated commit counts would require per-repository commit
 history across 157 repositories and three years.
 
-**Repository-level maintenance metrics are not implemented.** Because
-commit events are stored at daily granularity rather than per repository,
-ROI cannot currently answer whether pre-existing projects received
-meaningful updates. This is the biggest gap: the question of whether
-someone maintains what they create is central to the project's premise,
-and it remains unanswered here. The per-repository author-filtered query
-is implemented and verified in the adapter, but it is not yet wired into
-collection.
+**Per-repository attribution costs one query per repository per
+period.** For this account that is 157 repositories across three
+periods, which takes around two minutes and consumes a meaningful share
+of an hourly GraphQL budget. A public service analysing many accounts
+would need to budget for this rather than treat it as free.
 
 **The per-repository breakdown is truncated.** GitHub caps
 `commitContributionsByRepository` at 100 repositories, and for 2026 this
@@ -205,18 +238,21 @@ comparison unsupported until it has accumulated its own history.
    using the software. Shipping more is not the same as reaching more
    people, and the two are measured separately for exactly this reason.
 
-3. **No repositories archived.** 157 repositories, 98 of them created
-   this year, none archived. Nothing has been closed out.
+3. **Maintenance improved while creation accelerated.** The expected
+   trade-off did not appear. See finding 4.
 
-4. **The 2024 baseline is too thin to use.** It was intended as a
+4. **No repositories archived.** 157 repositories, 98 of them created
+   this year, none archived. Nothing has been deliberately closed out.
+
+5. **The 2024 baseline is too thin to use.** It was intended as a
    historical control. With 33 commits it functions mainly as a
    demonstration that percentage growth from a near-zero base is
    meaningless.
 
 ## What would strengthen this
 
-- Per-repository author-filtered commit history, which would enable the
-  entire maintenance dimension and give true dated commit counts.
+- True dated commit counts, which would require walking per-repository
+  commit history rather than apportioning a period total.
 - PyPI and npm discovery via repository manifest scanning.
 - Dated star and fork events, which GitHub does expose, for a real
   adoption trend rather than a current total.
@@ -236,11 +272,17 @@ package ecosystem and publishing 193 versions where previously there were
 none.
 
 But the largest multiplier in the report is mostly a robot, the second
-largest comes from a zero baseline, and four fifths of the new
-repositories never shipped anything. Downloads did not scale with
-releases. Whether this developer became faster, more capable, more
-prolific, or simply busier is not settled by this data, and the honest
-summary is that the measurements disagree with each other.
+largest comes from a zero baseline, and most new repositories never
+shipped anything. Downloads did not scale with releases.
+
+The one finding that went against expectation is maintenance: the ratio
+of projects created to pre-existing projects maintained improved
+threefold. Whatever changed in 2026, it was not simply abandoning more
+work faster.
+
+Whether this developer became faster, more capable, more prolific, or
+simply busier is not settled by this data, and the honest summary is
+that the measurements disagree with each other.
 
 The question in the project's title remains open. What the data does
 establish is that "10x" is not a number you can read off a dashboard

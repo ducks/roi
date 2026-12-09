@@ -13,12 +13,20 @@ pub struct MetricValue {
 
 impl MetricValue {
     pub fn complete(value: f64, period: Period) -> Self {
-        Self { value, coverage: Coverage::Complete, period }
+        Self {
+            value,
+            coverage: Coverage::Complete,
+            period,
+        }
     }
 
     /// A genuine measurement of no activity.
     pub fn observed_zero(period: Period) -> Self {
-        Self { value: 0.0, coverage: Coverage::ObservedZero, period }
+        Self {
+            value: 0.0,
+            coverage: Coverage::ObservedZero,
+            period,
+        }
     }
 
     /// A metric that could not be collected. The value is not zero; it is
@@ -26,7 +34,9 @@ impl MetricValue {
     pub fn unavailable(period: Period, reason: impl Into<String>) -> Self {
         Self {
             value: f64::NAN,
-            coverage: Coverage::Unavailable { reason: reason.into() },
+            coverage: Coverage::Unavailable {
+                reason: reason.into(),
+            },
             period,
         }
     }
@@ -34,7 +44,9 @@ impl MetricValue {
     pub fn unsupported(period: Period, reason: impl Into<String>) -> Self {
         Self {
             value: f64::NAN,
-            coverage: Coverage::Unsupported { reason: reason.into() },
+            coverage: Coverage::Unsupported {
+                reason: reason.into(),
+            },
             period,
         }
     }
@@ -120,7 +132,12 @@ impl Comparison {
         comparison: MetricValue,
         direction: Direction,
     ) -> Self {
-        Self { metric_id: metric_id.into(), baseline, comparison, direction }
+        Self {
+            metric_id: metric_id.into(),
+            baseline,
+            comparison,
+            direction,
+        }
     }
 
     /// Whether arithmetic on these two values is meaningful.
@@ -175,14 +192,19 @@ impl Comparison {
             return Ratio::BothZero;
         }
         if b == 0.0 {
-            return Ratio::FromZero { absolute: self.comparison.value };
+            return Ratio::FromZero {
+                absolute: self.comparison.value,
+            };
         }
         Ratio::Defined { multiplier: c / b }
     }
 
     /// Combined coverage, no better than the weaker of the two periods.
     pub fn coverage(&self) -> Coverage {
-        Coverage::merge([self.baseline.coverage.clone(), self.comparison.coverage.clone()])
+        Coverage::merge([
+            self.baseline.coverage.clone(),
+            self.comparison.coverage.clone(),
+        ])
     }
 }
 
@@ -323,7 +345,9 @@ mod tests {
             MetricValue::complete(10.0, y(2025)),
             MetricValue {
                 value: 100.0,
-                coverage: Coverage::Partial { note: "capped at 100 repos".into() },
+                coverage: Coverage::Partial {
+                    note: "capped at 100 repos".into(),
+                },
                 period: y(2026),
             },
             Direction::HigherIsMore,

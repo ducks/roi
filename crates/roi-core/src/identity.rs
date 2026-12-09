@@ -62,15 +62,29 @@ pub enum IdentityEvidence {
         forge_user_id: Option<String>,
     },
     /// A package declares a source repository owned by this developer.
-    RepositoryUrlMatch { package: String, repository_url: String },
+    RepositoryUrlMatch {
+        package: String,
+        repository_url: String,
+    },
     /// A repository manifest names this distribution.
-    ManifestDeclaresPackage { repository: String, manifest_path: String, package: String },
+    ManifestDeclaresPackage {
+        repository: String,
+        manifest_path: String,
+        package: String,
+    },
     /// The registry records this account as publisher of a version.
-    VersionPublishedBy { package: String, version: String, publisher: String },
+    VersionPublishedBy {
+        package: String,
+        version: String,
+        publisher: String,
+    },
     /// Registry ownership listing.
     RegistryOwnership { package: String, owner: String },
     /// Only the strings look alike. On its own this is never enough.
-    UsernameSimilarity { forge_login: String, registry_login: String },
+    UsernameSimilarity {
+        forge_login: String,
+        registry_login: String,
+    },
     /// The user told us.
     UserSupplied { note: String },
 }
@@ -254,8 +268,7 @@ mod tests {
 
     #[test]
     fn no_evidence_means_unresolved() {
-        let link =
-            IdentityLink::from_evidence("dev", SourcePlatform::Npm, "x", vec![], now());
+        let link = IdentityLink::from_evidence("dev", SourcePlatform::Npm, "x", vec![], now());
         assert_eq!(link.confidence, Confidence::Unresolved);
     }
 }

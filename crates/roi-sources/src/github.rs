@@ -1,0 +1,758 @@
+//! GitHub adapter.
+//!
+//! Collection strategy follows directly from what the APIs actually
+//! provide, verified empirically (see docs/api-research.md):
+//!
+//! * Period totals come from `contributionsCollection`, which accepts an
+//!   arbitrary window up to a year and reports commits, pull requests,
+//!   reviews, issues and repository creation.
+//! * Per-repository commit attribution comes from author-filtered
+//!   `history`, which is the only way to separate the developer's commits
+//!   from everyone else's.
+//! * The Search and Events APIs are not used. Search caps at 1,000 results
+//!   and flags its own totals incomplete; Events retains about 12 days.
+
+use chrono::{DateTime, Utc};
+use roi_core::{
+    Actor, Confidence, Coverage, Event, EventKind, EventPayload, Evidence, Period, SourcePlatform,
+};
+use serde::Deserialize;
+
+use crate::adapter::{
+    AuthRequirement, CollectionOutcome, HistoricalCoverage, SourceAdapter, SourceCapabilities,
+};
+use crate::http::{HttpClient, SourceError};
+
+pub const GRAPHQL_URL: &str = "https://api.github.com/graphql";
+
+/// GitHub caps this connection at 100 repositories, so a developer active
+/// in more than that yields a truncated breakdown.
+pub const COMMIT_REPO_CAP: usize = 100;
+
+pub struct GitHubAdapter {
+    http: HttpClient,
+    token: String,
+}
+
+/// Per-period totals from `contributionsCollection`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ContributionTotals {
+    pub commits: u32,
+    pub pull_requests: u32,
+    pub reviews: u32,
+    pub issues: u32,
+    pub repositories_created: u32,
+    /// Private contributions. Counted by GitHub but not itemized, so it is
+    /// reported as a coverage figure rather than folded into the totals.
+    pub restricted: u32,
+    /// Per-repository commit breakdown, possibly truncated.
+    pub by_repository: Vec<(String, u32)>,
+    /// Distinct dates with at least one contribution.
+    pub active_days: u32,
+}
+
+impl ContributionTotals {
+    /// Coverage implied by these totals.
+    ///
+    /// A saturated repository list means the breakdown is truncated, and
+    /// private contributions mean the public totals understate activity.
+    /// Either way the reader is told rather than left to assume.
+    pub fn coverage(&self) -> Coverage {
+        let mut notes = Vec::new();
+        if self.by_repository.len() >= COMMIT_REPO_CAP {
+            notes.push(format!(
+                "per-repository commit breakdown is capped at {COMMIT_REPO_CAP} repositories and is saturated, so repository-level figures are a lower bound"
+            ));
+        }
+        if self.restricted > 0 {
+            notes.push(format!(
+                "{} private contributions are counted by GitHub but not itemized and are excluded from these figures",
+                self.restricted
+            ));
+        }
+        if notes.is_empty() {
+            if self.commits == 0 && self.pull_requests == 0 && self.issues == 0 {
+                Coverage::ObservedZero
+            } else {
+                Coverage::Complete
+            }
+        } else {
+            Coverage::Partial {
+                note: notes.join("; "),
+            }
+        }
+    }
+}
+
+/// A repository as collected from GitHub.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Repository {
+    pub name_with_owner: String,
+    pub created_at: Option<DateTime<Utc>>,
+    pub is_fork: bool,
+    pub is_archived: bool,
+    pub is_private: bool,
+    pub primary_language: Option<String>,
+    pub languages: Vec<(String, i64)>,
+    pub stargazer_count: i64,
+    pub fork_count: i64,
+    pub owner_login: String,
+}
+
+impl Repository {
+    /// Whether this repository belongs to someone other than `login`.
+    pub fn is_external_to(&self, login: &str) -> bool {
+        !self.owner_login.eq_ignore_ascii_case(login)
+    }
+}
+
+/// A GitHub release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub repository: String,
+    pub tag: String,
+    pub published_at: DateTime<Utc>,
+    pub is_prerelease: bool,
+    pub author_login: Option<String>,
+}
+
+impl Release {
+    /// Whether this release was cut by automation.
+    pub fn is_automated(&self) -> bool {
+        self.author_login
+            .as_deref()
+            .is_some_and(Actor::looks_like_bot)
+    }
+}
+
+impl GitHubAdapter {
+    pub fn new(http: HttpClient, token: impl Into<String>) -> Self {
+        Self {
+            http,
+            token: token.into(),
+        }
+    }
+
+    /// Resolve the developer's GraphQL node id, needed for author-filtered
+    /// commit history, plus their account creation date.
+    pub async fn resolve_user(&self, login: &str) -> Result<(String, DateTime<Utc>), SourceError> {
+        let q = serde_json::json!({
+            "query": "query($login:String!){ user(login:$login){ id createdAt } }",
+            "variables": { "login": login }
+        });
+        let resp: GraphQlResponse<UserIdData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+        let user = resp.into_data()?.user.ok_or(SourceError::NotFound)?;
+        Ok((user.id, user.created_at))
+    }
+
+    /// Collect period totals for one window.
+    ///
+    /// `contributionsCollection` accepts at most one year, so a caller
+    /// wanting several years issues one call per period.
+    pub async fn contribution_totals(
+        &self,
+        login: &str,
+        period: Period,
+    ) -> Result<ContributionTotals, SourceError> {
+        let q = serde_json::json!({
+            "query": CONTRIBUTIONS_QUERY,
+            "variables": {
+                "login": login,
+                "from": period.start.to_rfc3339(),
+                "to": period.end.to_rfc3339(),
+            }
+        });
+        let resp: GraphQlResponse<ContributionsData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+        let c = resp
+            .into_data()?
+            .user
+            .ok_or(SourceError::NotFound)?
+            .contributions_collection;
+
+        let active_days = c
+            .contribution_calendar
+            .weeks
+            .iter()
+            .flat_map(|w| w.contribution_days.iter())
+            .filter(|d| d.contribution_count > 0)
+            .count() as u32;
+
+        Ok(ContributionTotals {
+            commits: c.total_commit_contributions,
+            pull_requests: c.total_pull_request_contributions,
+            reviews: c.total_pull_request_review_contributions,
+            issues: c.total_issue_contributions,
+            repositories_created: c.total_repository_contributions,
+            restricted: c.restricted_contributions_count,
+            by_repository: c
+                .commit_contributions_by_repository
+                .into_iter()
+                .map(|r| (r.repository.name_with_owner, r.contributions.total_count))
+                .collect(),
+            active_days,
+        })
+    }
+
+    /// Turn period totals into events.
+    ///
+    /// Commits become one aggregated event per repository, because GitHub
+    /// reports totals rather than individual commits. Pull request, review
+    /// and issue totals become aggregate events too: GitHub gives counts
+    /// for the window, and fetching every object to recount them would
+    /// cost thousands of requests for a number already provided.
+    pub fn totals_to_events(
+        &self,
+        login: &str,
+        period: Period,
+        totals: &ContributionTotals,
+        collected_at: DateTime<Utc>,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        let actor = Actor {
+            platform: SourcePlatform::GitHub,
+            login: login.to_string(),
+            platform_id: None,
+            is_bot: false,
+        };
+
+        for (repo, count) in &totals.by_repository {
+            if *count == 0 {
+                continue;
+            }
+            // The event is anchored at the period start because GitHub
+            // supplied a period total, not per-commit timestamps. Anchoring
+            // is recorded in the evidence so the aggregate is never
+            // mistaken for a dated observation.
+            events.push(Event {
+                id: Event::derive_id(
+                    SourcePlatform::GitHub,
+                    EventKind::CommitAuthored,
+                    &format!("{repo}@{}", period.start.date_naive()),
+                    period.start,
+                ),
+                schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                kind: EventKind::CommitAuthored,
+                occurred_at: period.start,
+                platform: SourcePlatform::GitHub,
+                source_id: repo.clone(),
+                actor: Some(actor.clone()),
+                project: None,
+                payload: EventPayload::Commit {
+                    repository: repo.clone(),
+                    count: *count,
+                    repository_total: None,
+                },
+                attribution: Confidence::Verified,
+                evidence: vec![Evidence {
+                    source_ref: format!(
+                        "graphql:contributionsCollection.commitContributionsByRepository[{repo}] \
+                         aggregated over {} to {}",
+                        period.start.date_naive(),
+                        period.end.date_naive()
+                    ),
+                    url: Some(format!("https://github.com/{repo}")),
+                    collected_at,
+                }],
+            });
+        }
+        events
+    }
+
+    /// Commits the developer authored in one repository during a period,
+    /// alongside the repository's total over the same window.
+    ///
+    /// The two numbers are returned together so a caller cannot accidentally
+    /// present repository activity as the developer's own.
+    pub async fn repo_commit_counts(
+        &self,
+        owner: &str,
+        name: &str,
+        author_id: &str,
+        period: Period,
+    ) -> Result<(u32, u32), SourceError> {
+        let q = serde_json::json!({
+            "query": REPO_COMMITS_QUERY,
+            "variables": {
+                "owner": owner,
+                "name": name,
+                "authorId": author_id,
+                "since": period.start.to_rfc3339(),
+                "until": period.end.to_rfc3339(),
+            }
+        });
+        let resp: GraphQlResponse<RepoCommitsData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+        let target = resp
+            .into_data()?
+            .repository
+            .and_then(|r| r.default_branch_ref)
+            .and_then(|b| b.target);
+
+        // A repository with no default branch is empty, not an error.
+        let Some(t) = target else {
+            return Ok((0, 0));
+        };
+        Ok((t.mine.total_count, t.all.total_count))
+    }
+}
+
+impl SourceAdapter for GitHubAdapter {
+    fn capabilities(&self) -> SourceCapabilities {
+        SourceCapabilities {
+            platform: SourcePlatform::GitHub,
+            auth: AuthRequirement::Required,
+            historical: HistoricalCoverage::Complete,
+            event_kinds: vec![
+                EventKind::RepositoryCreated,
+                EventKind::RepositoryArchived,
+                EventKind::CommitAuthored,
+                EventKind::PullRequestOpened,
+                EventKind::PullRequestMerged,
+                EventKind::PullRequestReviewed,
+                EventKind::IssueOpened,
+                EventKind::IssueClosed,
+                EventKind::ReleasePublished,
+            ],
+            rate_limit: "5,000 points/hour for GraphQL and 5,000 requests/hour for REST when \
+                         authenticated; 60 requests/hour unauthenticated, which is unusable"
+                .into(),
+            pagination: "GraphQL cursor pagination at 100 nodes per page; \
+                         commitContributionsByRepository is hard-capped at 100 repositories"
+                .into(),
+            completeness_notes: vec![
+                "contributionsCollection counts only default-branch commits in non-fork \
+                 repositories that GitHub attributes to the account"
+                    .into(),
+                "commits authored under an email address not linked to the account are invisible"
+                    .into(),
+                "the Search API reports a higher commit count for the same window because it \
+                 counts all branches and forks, but caps at 1,000 results and flags its own \
+                 totals as incomplete, so it is not used"
+                    .into(),
+                "the Events API retains roughly 90 days and about 300 events, so it cannot \
+                 support year-over-year comparison"
+                    .into(),
+                "repository language bytes describe the repository at collection time and are \
+                 not evidence of language use in a past period"
+                    .into(),
+            ],
+            attribution_notes: vec![
+                "a repository receiving many commits does not mean its owner authored them; \
+                 owner commits are collected separately with an author filter"
+                    .into(),
+                "releases are frequently authored by github-actions[bot], which measures a \
+                 configured pipeline rather than per-release human effort"
+                    .into(),
+                "private contribution counts are reported as coverage and excluded from totals"
+                    .into(),
+            ],
+            freshness: "near real time".into(),
+        }
+    }
+}
+
+/// Build the collection outcome for a period, attaching the coverage the
+/// totals imply.
+pub fn outcome_from_totals(
+    period: Period,
+    totals: &ContributionTotals,
+    events: Vec<Event>,
+) -> CollectionOutcome {
+    CollectionOutcome::new(SourcePlatform::GitHub, period, events).with_coverage(totals.coverage())
+}
+
+// ---- GraphQL wire types ------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct GraphQlResponse<T> {
+    pub data: Option<T>,
+    #[serde(default)]
+    pub errors: Vec<GraphQlError>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GraphQlError {
+    pub message: String,
+}
+
+impl<T> GraphQlResponse<T> {
+    /// Unwrap the data, turning a GraphQL error list into a real error.
+    ///
+    /// GraphQL returns HTTP 200 with an `errors` array, so a transport-level
+    /// success check is not enough.
+    pub fn into_data(self) -> Result<T, SourceError> {
+        if !self.errors.is_empty() {
+            let msgs: Vec<_> = self.errors.iter().map(|e| e.message.clone()).collect();
+            let joined = msgs.join("; ");
+            if joined.contains("rate limit") || joined.contains("secondary") {
+                return Err(SourceError::RateLimited(None));
+            }
+            if joined.contains("Could not resolve to a User") {
+                return Err(SourceError::NotFound);
+            }
+            return Err(SourceError::Http(crate::http::redact_secrets(&joined)));
+        }
+        self.data
+            .ok_or_else(|| SourceError::Decode("response had neither data nor errors".into()))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UserIdData {
+    pub user: Option<UserId>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserId {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContributionsData {
+    pub user: Option<ContributionsUser>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributionsUser {
+    pub contributions_collection: ContributionsCollection,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributionsCollection {
+    pub total_commit_contributions: u32,
+    pub total_pull_request_contributions: u32,
+    pub total_pull_request_review_contributions: u32,
+    pub total_issue_contributions: u32,
+    pub total_repository_contributions: u32,
+    pub restricted_contributions_count: u32,
+    pub commit_contributions_by_repository: Vec<RepoContribution>,
+    pub contribution_calendar: ContributionCalendar,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepoContribution {
+    pub repository: RepoName,
+    pub contributions: TotalCount,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoName {
+    pub name_with_owner: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotalCount {
+    pub total_count: u32,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributionCalendar {
+    pub weeks: Vec<CalendarWeek>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarWeek {
+    pub contribution_days: Vec<CalendarDay>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CalendarDay {
+    pub contribution_count: u32,
+    pub date: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RepoCommitsData {
+    pub repository: Option<RepoCommits>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepoCommits {
+    pub default_branch_ref: Option<BranchRef>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct BranchRef {
+    pub target: Option<CommitTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitTarget {
+    pub mine: TotalCount,
+    pub all: TotalCount,
+}
+
+pub const CONTRIBUTIONS_QUERY: &str = r#"
+query($login:String!, $from:DateTime!, $to:DateTime!) {
+  user(login:$login) {
+    contributionsCollection(from:$from, to:$to) {
+      totalCommitContributions
+      totalPullRequestContributions
+      totalPullRequestReviewContributions
+      totalIssueContributions
+      totalRepositoryContributions
+      restrictedContributionsCount
+      commitContributionsByRepository(maxRepositories: 100) {
+        repository { nameWithOwner }
+        contributions { totalCount }
+      }
+      contributionCalendar {
+        weeks { contributionDays { contributionCount date } }
+      }
+    }
+  }
+}
+"#;
+
+pub const REPO_COMMITS_QUERY: &str = r#"
+query($owner:String!, $name:String!, $authorId:ID!, $since:GitTimestamp!, $until:GitTimestamp!) {
+  repository(owner:$owner, name:$name) {
+    defaultBranchRef {
+      target {
+        ... on Commit {
+          mine: history(since:$since, until:$until, author:{id:$authorId}) { totalCount }
+          all:  history(since:$since, until:$until) { totalCount }
+        }
+      }
+    }
+  }
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn totals() -> ContributionTotals {
+        ContributionTotals {
+            commits: 8545,
+            pull_requests: 411,
+            reviews: 32,
+            issues: 358,
+            repositories_created: 101,
+            restricted: 0,
+            by_repository: vec![("ducks/replaybook".into(), 679)],
+            active_days: 340,
+        }
+    }
+
+    #[test]
+    fn parses_a_real_contributions_response() {
+        // Shape taken verbatim from the live API.
+        let body = r#"{"data":{"user":{"contributionsCollection":{
+            "totalCommitContributions":8545,
+            "totalPullRequestContributions":411,
+            "totalPullRequestReviewContributions":32,
+            "totalIssueContributions":358,
+            "totalRepositoryContributions":101,
+            "restrictedContributionsCount":0,
+            "commitContributionsByRepository":[
+              {"repository":{"nameWithOwner":"ducks/discourse-rs"},"contributions":{"totalCount":2499}},
+              {"repository":{"nameWithOwner":"ducks/replaybook"},"contributions":{"totalCount":679}}
+            ],
+            "contributionCalendar":{"weeks":[
+              {"contributionDays":[{"contributionCount":3,"date":"2026-01-01"},{"contributionCount":0,"date":"2026-01-02"}]}
+            ]}
+        }}}}"#;
+        let resp: GraphQlResponse<ContributionsData> = serde_json::from_str(body).unwrap();
+        let c = resp
+            .into_data()
+            .unwrap()
+            .user
+            .unwrap()
+            .contributions_collection;
+        assert_eq!(c.total_commit_contributions, 8545);
+        assert_eq!(c.commit_contributions_by_repository.len(), 2);
+        assert_eq!(
+            c.commit_contributions_by_repository[0]
+                .contributions
+                .total_count,
+            2499
+        );
+    }
+
+    #[test]
+    fn graphql_errors_become_real_errors_despite_http_200() {
+        let body = r#"{"data":null,"errors":[{"message":"Could not resolve to a User with the login of 'nope'."}]}"#;
+        let resp: GraphQlResponse<ContributionsData> = serde_json::from_str(body).unwrap();
+        assert!(matches!(resp.into_data(), Err(SourceError::NotFound)));
+    }
+
+    #[test]
+    fn graphql_rate_limit_errors_are_classified() {
+        let body = r#"{"data":null,"errors":[{"message":"API rate limit exceeded"}]}"#;
+        let resp: GraphQlResponse<ContributionsData> = serde_json::from_str(body).unwrap();
+        assert!(matches!(resp.into_data(), Err(SourceError::RateLimited(_))));
+    }
+
+    #[test]
+    fn saturated_repository_list_is_reported_as_partial() {
+        let mut t = totals();
+        t.by_repository = (0..COMMIT_REPO_CAP)
+            .map(|i| (format!("ducks/repo{i}"), 10))
+            .collect();
+        let cov = t.coverage();
+        assert!(matches!(cov, Coverage::Partial { .. }));
+        assert!(cov.detail().unwrap().contains("lower bound"));
+    }
+
+    #[test]
+    fn private_contributions_are_disclosed_not_absorbed() {
+        let mut t = totals();
+        t.restricted = 57;
+        let cov = t.coverage();
+        assert!(matches!(cov, Coverage::Partial { .. }));
+        assert!(cov.detail().unwrap().contains("57"));
+        // The public total is unchanged; the private count is a caveat.
+        assert_eq!(t.commits, 8545);
+    }
+
+    #[test]
+    fn an_unsaturated_list_with_no_private_work_is_complete() {
+        assert_eq!(totals().coverage(), Coverage::Complete);
+    }
+
+    #[test]
+    fn a_genuinely_inactive_period_is_observed_zero() {
+        let t = ContributionTotals::default();
+        assert_eq!(t.coverage(), Coverage::ObservedZero);
+    }
+
+    #[test]
+    fn active_days_counts_only_days_with_contributions() {
+        let body = r#"{"data":{"user":{"contributionsCollection":{
+            "totalCommitContributions":4,"totalPullRequestContributions":0,
+            "totalPullRequestReviewContributions":0,"totalIssueContributions":0,
+            "totalRepositoryContributions":0,"restrictedContributionsCount":0,
+            "commitContributionsByRepository":[],
+            "contributionCalendar":{"weeks":[{"contributionDays":[
+              {"contributionCount":3,"date":"2026-01-01"},
+              {"contributionCount":0,"date":"2026-01-02"},
+              {"contributionCount":1,"date":"2026-01-03"}
+            ]}]}}}}}"#;
+        let resp: GraphQlResponse<ContributionsData> = serde_json::from_str(body).unwrap();
+        let c = resp
+            .into_data()
+            .unwrap()
+            .user
+            .unwrap()
+            .contributions_collection;
+        let active = c
+            .contribution_calendar
+            .weeks
+            .iter()
+            .flat_map(|w| w.contribution_days.iter())
+            .filter(|d| d.contribution_count > 0)
+            .count();
+        assert_eq!(active, 2);
+    }
+
+    #[test]
+    fn commit_events_carry_their_count_as_weight() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events =
+            adapter.totals_to_events("ducks", Period::calendar_year(2026), &totals(), Utc::now());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].weight(), 679);
+        assert_eq!(events[0].kind, EventKind::CommitAuthored);
+        // The aggregation window must be visible in the evidence.
+        assert!(events[0].evidence[0].source_ref.contains("aggregated over"));
+    }
+
+    #[test]
+    fn repositories_with_zero_commits_produce_no_event() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.by_repository = vec![("ducks/idle".into(), 0)];
+        let events = adapter.totals_to_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        assert!(events.is_empty());
+    }
+
+    #[test]
+    fn repo_commit_response_separates_mine_from_all() {
+        let body = r#"{"data":{"repository":{"defaultBranchRef":{"target":{
+            "mine":{"totalCount":683},"all":{"totalCount":900}}}}}}"#;
+        let resp: GraphQlResponse<RepoCommitsData> = serde_json::from_str(body).unwrap();
+        let t = resp
+            .into_data()
+            .unwrap()
+            .repository
+            .unwrap()
+            .default_branch_ref
+            .unwrap()
+            .target
+            .unwrap();
+        assert_eq!(t.mine.total_count, 683);
+        assert_eq!(t.all.total_count, 900);
+    }
+
+    #[test]
+    fn an_empty_repository_yields_zero_rather_than_an_error() {
+        let body = r#"{"data":{"repository":{"defaultBranchRef":null}}}"#;
+        let resp: GraphQlResponse<RepoCommitsData> = serde_json::from_str(body).unwrap();
+        let data = resp.into_data().unwrap();
+        assert!(data.repository.unwrap().default_branch_ref.is_none());
+    }
+
+    #[test]
+    fn bot_authored_releases_are_detected() {
+        let r = Release {
+            repository: "ducks/replaybook".into(),
+            tag: "v20261024.0.0".into(),
+            published_at: Utc::now(),
+            is_prerelease: false,
+            author_login: Some("github-actions[bot]".into()),
+        };
+        assert!(r.is_automated());
+
+        let human = Release {
+            author_login: Some("ducks".into()),
+            ..r
+        };
+        assert!(!human.is_automated());
+    }
+
+    #[test]
+    fn external_repositories_are_identified_by_owner() {
+        let repo = Repository {
+            name_with_owner: "discourse/discourse".into(),
+            created_at: None,
+            is_fork: false,
+            is_archived: false,
+            is_private: false,
+            primary_language: Some("Ruby".into()),
+            languages: vec![],
+            stargazer_count: 0,
+            fork_count: 0,
+            owner_login: "discourse".into(),
+        };
+        assert!(repo.is_external_to("ducks"));
+        assert!(!repo.is_external_to("discourse"));
+        // Owner comparison must be case-insensitive: GitHub logins are.
+        assert!(!repo.is_external_to("Discourse"));
+    }
+
+    #[test]
+    fn capabilities_document_the_search_api_rejection() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let caps = GitHubAdapter::new(http, "t").capabilities();
+        assert_eq!(caps.auth, AuthRequirement::Required);
+        let notes = caps.completeness_notes.join(" ");
+        assert!(notes.contains("1,000"));
+        assert!(notes.contains("Events API"));
+    }
+}

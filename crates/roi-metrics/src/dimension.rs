@@ -64,31 +64,38 @@ impl Dimension {
     /// footnote nobody reads.
     pub fn caveat(&self) -> &'static str {
         match self {
-            Dimension::DevelopmentActivity =>
+            Dimension::DevelopmentActivity => {
                 "Counts observable public activity. Commit volume is not productivity: \
                  squash merges, commit conventions and monorepo layout all change these \
-                 numbers without changing the work done.",
-            Dimension::DeliveryDistribution =>
+                 numbers without changing the work done."
+            }
+            Dimension::DeliveryDistribution => {
                 "A release event means a version was published, not that it was useful. \
-                 Automated release pipelines can publish without human effort per release.",
-            Dimension::EngineeringBreadth =>
+                 Automated release pipelines can publish without human effort per release."
+            }
+            Dimension::EngineeringBreadth => {
                 "Language detection reflects bytes in a repository today, not what was \
                  written during a past period. A generated config file is not evidence \
-                 of adopting a language.",
-            Dimension::MaintenanceSustainability =>
+                 of adopting a language."
+            }
+            Dimension::MaintenanceSustainability => {
                 "A finished project is not an abandoned one. Absence of commits may mean \
-                 the software is complete.",
-            Dimension::QualityReliability =>
+                 the software is complete."
+            }
+            Dimension::QualityReliability => {
                 "These are contextual signals, not measurements of quality. More reported \
                  bugs can mean more users, better reporting, or worse software. Missing CI \
-                 history is not a passing CI run.",
-            Dimension::AdoptionImpact =>
+                 history is not a passing CI run."
+            }
+            Dimension::AdoptionImpact => {
                 "Adoption is not productivity. Download counts are lifetime totals at the \
                  moment of collection unless a dated snapshot series exists. A useful \
-                 internal tool may have no public adoption at all.",
-            Dimension::EngineeringEfficiency =>
+                 internal tool may have no public adoption at all."
+            }
+            Dimension::EngineeringEfficiency => {
                 "Every figure here is a proxy derived from timestamps. None of them measure \
-                 hours worked or effort expended.",
+                 hours worked or effort expended."
+            }
         }
     }
 }

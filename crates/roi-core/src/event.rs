@@ -278,17 +278,41 @@ mod tests {
 
     #[test]
     fn derive_id_is_stable_across_recollection() {
-        let a = Event::derive_id(SourcePlatform::GitHub, EventKind::ReleasePublished, "r/1", ts());
-        let b = Event::derive_id(SourcePlatform::GitHub, EventKind::ReleasePublished, "r/1", ts());
+        let a = Event::derive_id(
+            SourcePlatform::GitHub,
+            EventKind::ReleasePublished,
+            "r/1",
+            ts(),
+        );
+        let b = Event::derive_id(
+            SourcePlatform::GitHub,
+            EventKind::ReleasePublished,
+            "r/1",
+            ts(),
+        );
         assert_eq!(a, b);
     }
 
     #[test]
     fn derive_id_distinguishes_platform_and_kind() {
-        let gh = Event::derive_id(SourcePlatform::GitHub, EventKind::ReleasePublished, "x", ts());
-        let cr = Event::derive_id(SourcePlatform::CratesIo, EventKind::ReleasePublished, "x", ts());
-        let other_kind =
-            Event::derive_id(SourcePlatform::GitHub, EventKind::PackageVersionPublished, "x", ts());
+        let gh = Event::derive_id(
+            SourcePlatform::GitHub,
+            EventKind::ReleasePublished,
+            "x",
+            ts(),
+        );
+        let cr = Event::derive_id(
+            SourcePlatform::CratesIo,
+            EventKind::ReleasePublished,
+            "x",
+            ts(),
+        );
+        let other_kind = Event::derive_id(
+            SourcePlatform::GitHub,
+            EventKind::PackageVersionPublished,
+            "x",
+            ts(),
+        );
         assert_ne!(gh, cr);
         assert_ne!(gh, other_kind);
     }

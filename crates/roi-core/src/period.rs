@@ -58,7 +58,10 @@ impl Period {
     /// back to Mar 1, preserving the elapsed-days intent.
     pub fn year_to_date(year: i32, as_of: DateTime<Utc>) -> Self {
         let start = Utc.with_ymd_and_hms(year, 1, 1, 0, 0, 0).unwrap();
-        let end = match Utc.with_ymd_and_hms(year, as_of.month(), as_of.day(), 0, 0, 0).single() {
+        let end = match Utc
+            .with_ymd_and_hms(year, as_of.month(), as_of.day(), 0, 0, 0)
+            .single()
+        {
             Some(d) => d,
             None => Utc.with_ymd_and_hms(year, 3, 1, 0, 0, 0).unwrap(),
         };
@@ -105,7 +108,10 @@ pub struct PeriodPair {
 
 impl PeriodPair {
     pub fn new(baseline: Period, comparison: Period) -> Self {
-        Self { baseline, comparison }
+        Self {
+            baseline,
+            comparison,
+        }
     }
 
     /// Two calendar years compared in full.

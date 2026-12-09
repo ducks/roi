@@ -129,21 +129,32 @@ mod tests {
     #[test]
     fn zero_needs_no_caveat_but_partial_does() {
         assert!(!Coverage::ObservedZero.needs_caveat());
-        assert!(Coverage::Partial { note: "capped".into() }.needs_caveat());
+        assert!(
+            Coverage::Partial {
+                note: "capped".into()
+            }
+            .needs_caveat()
+        );
     }
 
     #[test]
     fn merge_takes_the_most_pessimistic_state() {
         let merged = Coverage::merge([
             Coverage::Complete,
-            Coverage::Partial { note: "capped at 100".into() },
+            Coverage::Partial {
+                note: "capped at 100".into(),
+            },
             Coverage::Complete,
         ]);
         assert!(matches!(merged, Coverage::Partial { .. }));
 
         let merged = Coverage::merge([
-            Coverage::Partial { note: "capped".into() },
-            Coverage::Unavailable { reason: "503".into() },
+            Coverage::Partial {
+                note: "capped".into(),
+            },
+            Coverage::Unavailable {
+                reason: "503".into(),
+            },
         ]);
         assert!(matches!(merged, Coverage::Unavailable { .. }));
     }

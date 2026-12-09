@@ -2,6 +2,8 @@
 members = [
     "crates/roi-core",
     "crates/roi-metrics",
+    "crates/roi-storage",
+    "crates/roi-sources",
 ]
 resolver = "3"
 
@@ -27,7 +29,7 @@ serde_json = "1"
 chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-reqwest = { version = "0.13", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "rustls-native-certs", "json", "gzip", "http2"] }
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
 axum = "0.8"
 askama = "0.16"

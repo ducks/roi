@@ -6,7 +6,13 @@ use serde::{Deserialize, Serialize};
 /// A metric value for a single period, with the coverage that produced it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricValue {
-    pub value: f64,
+    /// The measurement, or `None` when there is nothing to measure.
+    ///
+    /// `Option` rather than a sentinel such as NaN, because NaN does not
+    /// survive a JSON round trip: it serializes to `null` and fails to
+    /// deserialize back into an `f64`. Report snapshots must round-trip
+    /// exactly, so absence is modelled rather than encoded.
+    pub value: Option<f64>,
     pub coverage: Coverage,
     pub period: Period,
 }
@@ -14,7 +20,7 @@ pub struct MetricValue {
 impl MetricValue {
     pub fn complete(value: f64, period: Period) -> Self {
         Self {
-            value,
+            value: Some(value),
             coverage: Coverage::Complete,
             period,
         }
@@ -23,7 +29,7 @@ impl MetricValue {
     /// A genuine measurement of no activity.
     pub fn observed_zero(period: Period) -> Self {
         Self {
-            value: 0.0,
+            value: Some(0.0),
             coverage: Coverage::ObservedZero,
             period,
         }
@@ -33,7 +39,7 @@ impl MetricValue {
     /// absent, and callers must check coverage before using it.
     pub fn unavailable(period: Period, reason: impl Into<String>) -> Self {
         Self {
-            value: f64::NAN,
+            value: None,
             coverage: Coverage::Unavailable {
                 reason: reason.into(),
             },
@@ -43,7 +49,7 @@ impl MetricValue {
 
     pub fn unsupported(period: Period, reason: impl Into<String>) -> Self {
         Self {
-            value: f64::NAN,
+            value: None,
             coverage: Coverage::Unsupported {
                 reason: reason.into(),
             },
@@ -55,10 +61,11 @@ impl MetricValue {
     /// partial year can be compared without misleading the reader.
     pub fn per_day(&self) -> Option<f64> {
         let days = self.period.days();
+        let value = self.value?;
         if days <= 0 || !self.coverage.is_comparable() {
             return None;
         }
-        Some(self.value / days as f64)
+        Some(value / days as f64)
     }
 }
 
@@ -142,7 +149,10 @@ impl Comparison {
 
     /// Whether arithmetic on these two values is meaningful.
     pub fn is_comparable(&self) -> bool {
-        self.baseline.coverage.is_comparable() && self.comparison.coverage.is_comparable()
+        self.baseline.coverage.is_comparable()
+            && self.comparison.coverage.is_comparable()
+            && self.baseline.value.is_some()
+            && self.comparison.value.is_some()
     }
 
     /// Difference in absolute terms.
@@ -150,7 +160,7 @@ impl Comparison {
         if !self.is_comparable() {
             return None;
         }
-        Some(self.comparison.value - self.baseline.value)
+        Some(self.comparison.value? - self.baseline.value?)
     }
 
     /// Ratio between periods, classified so a zero baseline cannot become
@@ -159,8 +169,9 @@ impl Comparison {
         if !self.is_comparable() {
             return Ratio::Incomparable;
         }
-        let b = self.baseline.value;
-        let c = self.comparison.value;
+        let (Some(b), Some(c)) = (self.baseline.value, self.comparison.value) else {
+            return Ratio::Incomparable;
+        };
 
         if b == 0.0 && c == 0.0 {
             return Ratio::BothZero;
@@ -193,7 +204,7 @@ impl Comparison {
         }
         if b == 0.0 {
             return Ratio::FromZero {
-                absolute: self.comparison.value,
+                absolute: self.comparison.value.unwrap_or(0.0),
             };
         }
         Ratio::Defined { multiplier: c / b }
@@ -326,6 +337,40 @@ mod tests {
     }
 
     #[test]
+    fn an_absent_value_survives_a_json_round_trip() {
+        // A NaN sentinel serializes to JSON null and then fails to parse
+        // back as f64, which would silently break report snapshots. Absence
+        // is modelled as None so the round trip is exact.
+        let v = MetricValue::unsupported(y(2026), "no historical API");
+        let json = serde_json::to_string(&v).unwrap();
+        let back: MetricValue = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, v);
+        assert!(back.value.is_none());
+    }
+
+    #[test]
+    fn a_present_value_survives_a_json_round_trip() {
+        let v = MetricValue::complete(8545.0, y(2026));
+        let back: MetricValue = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(back.value, Some(8545.0));
+    }
+
+    #[test]
+    fn an_absent_value_is_never_treated_as_a_number() {
+        let c = Comparison::new(
+            "downloads",
+            MetricValue::unsupported(y(2025), "lifetime totals only"),
+            MetricValue::unsupported(y(2026), "lifetime totals only"),
+            Direction::Neutral,
+        );
+        assert!(!c.is_comparable());
+        assert_eq!(c.absolute_change(), None);
+        assert_eq!(c.ratio(), Ratio::Incomparable);
+        assert_eq!(c.normalized_ratio(), Ratio::Incomparable);
+    }
+
+    #[test]
     fn direction_marks_metrics_where_more_is_worse() {
         let c = Comparison::new(
             "reverted_commits",
@@ -344,7 +389,7 @@ mod tests {
             "commits_by_repo",
             MetricValue::complete(10.0, y(2025)),
             MetricValue {
-                value: 100.0,
+                value: Some(100.0),
                 coverage: Coverage::Partial {
                     note: "capped at 100 repos".into(),
                 },

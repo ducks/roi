@@ -4,6 +4,8 @@ members = [
     "crates/roi-metrics",
     "crates/roi-storage",
     "crates/roi-sources",
+    "crates/roi-identity",
+    "crates/roi-analysis",
 ]
 resolver = "3"
 
@@ -20,6 +22,7 @@ roi-storage = { path = "crates/roi-storage" }
 roi-sources = { path = "crates/roi-sources" }
 roi-identity = { path = "crates/roi-identity" }
 roi-metrics = { path = "crates/roi-metrics" }
+roi-analysis = { path = "crates/roi-analysis" }
 roi-report = { path = "crates/roi-report" }
 
 anyhow = "1"

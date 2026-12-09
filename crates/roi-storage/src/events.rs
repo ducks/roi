@@ -271,6 +271,15 @@ impl Store {
         Ok(n)
     }
 
+    /// Total events stored. Used to report a collection's real output
+    /// rather than a sum of per-stage tallies, which is easy to get wrong
+    /// as stages are added.
+    pub fn total_events(&self) -> Result<i64> {
+        Ok(self
+            .conn()
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?)
+    }
+
     /// Record a reading of a cumulative counter, such as lifetime downloads.
     ///
     /// Deliberately not an event. A lifetime total describes the moment of

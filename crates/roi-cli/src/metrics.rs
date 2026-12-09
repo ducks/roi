@@ -19,6 +19,7 @@ pub fn build_report(
     display_name: &str,
     periods: PeriodPair,
     exclude_bots: bool,
+    maintenance_threshold: u32,
 ) -> Result<Report> {
     let filter = if exclude_bots {
         ActorFilter::ExcludeBots
@@ -264,6 +265,71 @@ pub fn build_report(
         )?,
     );
 
+    // ---- Maintenance and breadth, from per-repository attribution ------
+    let maintained_b = store
+        .repositories_maintained_in(periods.baseline, maintenance_threshold)?
+        .len();
+    let maintained_c = store
+        .repositories_maintained_in(periods.comparison, maintenance_threshold)?
+        .len();
+
+    builder = builder.metric(
+        "older_projects_maintained",
+        value_with(
+            maintained_b as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            maintained_c as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    // Creation outpacing upkeep is the thing this ratio exposes. A zero
+    // denominator makes it undefined, not zero.
+    builder = builder.metric(
+        "new_to_maintained_ratio",
+        ratio_metric(
+            created_b as f64,
+            maintained_b as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        ratio_metric(
+            created_c as f64,
+            maintained_c as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    let (own_b, external_b) = store.repositories_touched_in(periods.baseline, display_name)?;
+    let (own_c, external_c) = store.repositories_touched_in(periods.comparison, display_name)?;
+    let _ = (own_b, own_c);
+
+    builder = builder.metric(
+        "external_contributions",
+        value_with(
+            external_b as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            external_c as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    let archived = store.repositories_archived_count()?;
+    builder = builder.limitation(format!(
+        "{archived} of the developer's repositories are archived in total. ROI does not yet \
+         collect archive timestamps, so projects archived during a specific period cannot be \
+         counted."
+    ));
+
     // ---- Adoption: downloads are a snapshot, never a period metric -----
     let downloads = store.latest_cumulative(SourcePlatform::CratesIo, "downloads")?;
     let download_note = match downloads {
@@ -391,6 +457,27 @@ fn rate(numerator: f64, denominator: f64, period: Period, coverage: Coverage) ->
         };
     }
     value_with((numerator / denominator) * 100.0, period, coverage)
+}
+
+/// A ratio of two counts, undefined when the denominator is zero.
+fn ratio_metric(
+    numerator: f64,
+    denominator: f64,
+    period: Period,
+    coverage: Coverage,
+) -> MetricValue {
+    if denominator == 0.0 {
+        return MetricValue {
+            value: None,
+            coverage: Coverage::Unsupported {
+                reason: "no pre-existing projects received meaningful updates in this period, \
+                         so the ratio is undefined"
+                    .into(),
+            },
+            period,
+        };
+    }
+    value_with(numerator / denominator, period, coverage)
 }
 
 fn per_active_day(
@@ -526,6 +613,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             false,
+            3,
         )
         .unwrap();
 
@@ -547,6 +635,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             false,
+            3,
         )
         .unwrap();
 
@@ -566,6 +655,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             false,
+            3,
         )
         .unwrap();
 
@@ -594,6 +684,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             false,
+            3,
         )
         .unwrap();
 
@@ -612,6 +703,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             false,
+            3,
         )
         .unwrap();
 
@@ -631,6 +723,7 @@ mod tests {
             "ducks",
             PeriodPair::calendar_years(2025, 2026),
             true,
+            3,
         )
         .unwrap();
         assert!(
@@ -657,8 +750,8 @@ mod tests {
             .unwrap();
 
         let pair = PeriodPair::calendar_years(2025, 2026);
-        let all = build_report(&store, "github:ducks", "ducks", pair, false).unwrap();
-        let no_bots = build_report(&store, "github:ducks", "ducks", pair, true).unwrap();
+        let all = build_report(&store, "github:ducks", "ducks", pair, false, 3).unwrap();
+        let no_bots = build_report(&store, "github:ducks", "ducks", pair, true, 3).unwrap();
 
         assert_eq!(
             all.metric("commits_authored").unwrap().comparison.value,

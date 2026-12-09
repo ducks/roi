@@ -134,6 +134,90 @@ impl Store {
         Ok(())
     }
 
+    /// Pre-existing repositories that received meaningful work in a period.
+    ///
+    /// "Meaningful" is the configured commit threshold, applied to
+    /// non-bot commits attributed to the developer. The threshold exists
+    /// so a single automated dependency bump cannot qualify a project as
+    /// actively maintained.
+    ///
+    /// The population is repositories created before the period began. A
+    /// project created and worked on within the period is new work, not
+    /// maintenance.
+    pub fn repositories_maintained_in(
+        &self,
+        period: Period,
+        min_commits: u32,
+    ) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT e.source_id, SUM(e.weight) AS commits
+             FROM events e
+             JOIN repositories r ON r.name_with_owner = e.source_id
+             WHERE e.kind = 'repository_commits_attributed'
+               AND e.actor_is_bot = 0
+               AND e.occurred_at >= ?1 AND e.occurred_at < ?2
+               AND r.is_fork = 0
+               AND r.created_at IS NOT NULL
+               AND r.created_at < ?1
+             GROUP BY e.source_id
+             HAVING commits >= ?3
+             ORDER BY commits DESC",
+        )?;
+        let rows = stmt.query_map(
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                min_commits as i64
+            ],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Distinct repositories the developer committed to in a period,
+    /// split into their own and other people's.
+    pub fn repositories_touched_in(
+        &self,
+        period: Period,
+        owner_login: &str,
+    ) -> Result<(usize, usize)> {
+        let mut stmt = self.conn().prepare(
+            "SELECT DISTINCT source_id FROM events
+             WHERE kind = 'repository_commits_attributed'
+               AND occurred_at >= ?1 AND occurred_at < ?2",
+        )?;
+        let rows = stmt.query_map(
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get::<_, String>(0),
+        )?;
+
+        let prefix = format!("{}/", owner_login.to_ascii_lowercase());
+        let mut own = 0;
+        let mut external = 0;
+        for row in rows {
+            let name = row?;
+            if name.to_ascii_lowercase().starts_with(&prefix) {
+                own += 1;
+            } else {
+                external += 1;
+            }
+        }
+        Ok((own, external))
+    }
+
+    /// Total archived repositories.
+    ///
+    /// A count rather than a period metric: ROI does not yet collect
+    /// archive timestamps, so it cannot say when a repository was
+    /// archived.
+    pub fn repositories_archived_count(&self) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM repositories WHERE is_archived = 1",
+            [],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Packages whose first-ever publication falls inside a period.
     pub fn packages_first_published_in(&self, period: Period) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn().prepare(
@@ -247,6 +331,125 @@ mod tests {
             .unwrap();
         assert_eq!(in_2026.len(), 1);
         assert_eq!(in_2026[0].1, "pg-bus");
+    }
+
+    fn repo_commit_event(
+        repo: &str,
+        when: DateTime<Utc>,
+        count: u32,
+        bot: bool,
+    ) -> roi_core::Event {
+        use roi_core::{Actor, Confidence, Event, EventKind, EventPayload};
+        Event {
+            id: Event::derive_id(
+                SourcePlatform::GitHub,
+                EventKind::RepositoryCommitsAttributed,
+                repo,
+                when,
+            ),
+            schema_version: 1,
+            kind: EventKind::RepositoryCommitsAttributed,
+            occurred_at: when,
+            platform: SourcePlatform::GitHub,
+            source_id: repo.to_string(),
+            actor: Some(Actor {
+                platform: SourcePlatform::GitHub,
+                login: if bot {
+                    "dependabot[bot]".into()
+                } else {
+                    "ducks".into()
+                },
+                platform_id: None,
+                is_bot: bot,
+            }),
+            project: None,
+            payload: EventPayload::Commit {
+                repository: repo.to_string(),
+                count,
+                repository_total: Some(count),
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![],
+        }
+    }
+
+    #[test]
+    fn maintenance_requires_the_commit_threshold() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_repository(&repo("ducks/old", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        store
+            .put_repository(&repo("ducks/barely", Some(at(2024, 1, 1)), false))
+            .unwrap();
+
+        store
+            .put_events(&[
+                repo_commit_event("ducks/old", at(2026, 5, 1), 40, false),
+                // One commit is below the threshold.
+                repo_commit_event("ducks/barely", at(2026, 5, 1), 1, false),
+            ])
+            .unwrap();
+
+        let maintained = store
+            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .unwrap();
+        assert_eq!(maintained.len(), 1);
+        assert_eq!(maintained[0].0, "ducks/old");
+    }
+
+    #[test]
+    fn a_single_bot_dependency_bump_does_not_count_as_maintenance() {
+        // The reason the threshold and the bot filter both exist.
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_repository(&repo("ducks/stale", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        store
+            .put_events(&[repo_commit_event("ducks/stale", at(2026, 5, 1), 12, true)])
+            .unwrap();
+
+        let maintained = store
+            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .unwrap();
+        assert!(
+            maintained.is_empty(),
+            "bot commits must not qualify a project as maintained"
+        );
+    }
+
+    #[test]
+    fn a_repository_created_inside_the_period_is_new_work_not_maintenance() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_repository(&repo("ducks/fresh", Some(at(2026, 2, 1)), false))
+            .unwrap();
+        store
+            .put_events(&[repo_commit_event("ducks/fresh", at(2026, 5, 1), 100, false)])
+            .unwrap();
+
+        let maintained = store
+            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .unwrap();
+        assert!(maintained.is_empty());
+    }
+
+    #[test]
+    fn touched_repositories_split_own_from_external() {
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_events(&[
+                repo_commit_event("ducks/mine", at(2026, 5, 1), 10, false),
+                repo_commit_event("discourse/discourse", at(2026, 5, 2), 62, false),
+                repo_commit_event("discourse/discourse-kanban", at(2026, 5, 3), 4, false),
+            ])
+            .unwrap();
+
+        let (own, external) = store
+            .repositories_touched_in(Period::calendar_year(2026), "ducks")
+            .unwrap();
+        assert_eq!(own, 1);
+        assert_eq!(external, 2);
     }
 
     #[test]

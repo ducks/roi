@@ -377,6 +377,60 @@ impl GitHubAdapter {
             .collect()
     }
 
+    /// Build a repository-scoped commit event.
+    ///
+    /// Uses [`EventKind::RepositoryCommitsAttributed`] so it can never be
+    /// summed with the dated [`EventKind::CommitAuthored`] events, which
+    /// describe the same commits without repository attribution.
+    pub fn repo_commit_event(
+        &self,
+        login: &str,
+        repository: &str,
+        period: Period,
+        mine: u32,
+        repository_total: u32,
+        collected_at: DateTime<Utc>,
+    ) -> Event {
+        Event {
+            id: Event::derive_id(
+                SourcePlatform::GitHub,
+                EventKind::RepositoryCommitsAttributed,
+                repository,
+                period.start,
+            ),
+            schema_version: roi_core::EVENT_SCHEMA_VERSION,
+            kind: EventKind::RepositoryCommitsAttributed,
+            occurred_at: period.start,
+            platform: SourcePlatform::GitHub,
+            source_id: repository.to_string(),
+            actor: Some(Actor {
+                platform: SourcePlatform::GitHub,
+                login: login.to_string(),
+                platform_id: None,
+                is_bot: false,
+            }),
+            project: Some(repository.to_string()),
+            payload: EventPayload::Commit {
+                repository: repository.to_string(),
+                count: mine,
+                // Kept beside the owner's count so repository activity is
+                // never conflated with the developer's own.
+                repository_total: Some(repository_total),
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![Evidence {
+                source_ref: format!(
+                    "graphql:repository.defaultBranchRef.history author-filtered to the \
+                     developer over {} to {}; {mine} of {repository_total} total commits",
+                    period.start.date_naive(),
+                    period.end.date_naive()
+                ),
+                url: Some(format!("https://github.com/{repository}")),
+                collected_at,
+            }],
+        }
+    }
+
     /// Releases published in one repository.
     ///
     /// Collected per repository because GitHub exposes releases only under
@@ -1085,6 +1139,32 @@ mod tests {
             Utc::now(),
         );
         assert!(events.is_empty());
+    }
+
+    #[test]
+    fn a_repo_commit_event_preserves_both_counts_and_its_own_kind() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let e = adapter.repo_commit_event(
+            "ducks",
+            "ducks/replaybook",
+            Period::calendar_year(2026),
+            683,
+            900,
+            Utc::now(),
+        );
+        assert_eq!(e.kind, EventKind::RepositoryCommitsAttributed);
+        assert_eq!(e.weight(), 683, "weight is the developer's own commits");
+        match &e.payload {
+            EventPayload::Commit {
+                repository_total, ..
+            } => {
+                assert_eq!(*repository_total, Some(900));
+            }
+            _ => panic!("expected a commit payload"),
+        }
+        // The distinction must be legible in the evidence.
+        assert!(e.evidence[0].source_ref.contains("683 of 900"));
     }
 
     #[test]

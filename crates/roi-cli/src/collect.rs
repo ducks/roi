@@ -19,7 +19,6 @@ use crate::config::Config;
 pub struct SourceOutcome {
     pub platform: SourcePlatform,
     pub period: Period,
-    pub events: usize,
     pub coverage: Coverage,
 }
 
@@ -52,7 +51,7 @@ impl<'a> Collector<'a> {
         &mut self,
         login: &str,
         periods: &[Period],
-    ) -> Result<(Vec<SourceOutcome>, Progress)> {
+    ) -> Result<(Vec<SourceOutcome>, Progress, usize)> {
         let mut progress = Progress::new();
         let mut outcomes = Vec::new();
         let developer_id = format!("github:{login}");
@@ -124,7 +123,7 @@ impl<'a> Collector<'a> {
                     // instead, where it informs attribution without
                     // entering period totals.
                     let events = github.totals_to_events(login, *period, &totals, Utc::now());
-                    let n = self.store.put_events(&events)?;
+                    self.store.put_events(&events)?;
                     let coverage = totals.coverage();
                     self.store.put_coverage(
                         &developer_id,
@@ -144,7 +143,6 @@ impl<'a> Collector<'a> {
                     outcomes.push(SourceOutcome {
                         platform: SourcePlatform::GitHub,
                         period: *period,
-                        events: n,
                         coverage,
                     });
                 }
@@ -162,7 +160,6 @@ impl<'a> Collector<'a> {
                     outcomes.push(SourceOutcome {
                         platform: SourcePlatform::GitHub,
                         period: *period,
-                        events: 0,
                         coverage,
                     });
                 }
@@ -213,7 +210,6 @@ impl<'a> Collector<'a> {
                         outcomes.push(SourceOutcome {
                             platform: SourcePlatform::CratesIo,
                             period: *period,
-                            events: 0,
                             coverage,
                         });
                     }
@@ -263,7 +259,6 @@ impl<'a> Collector<'a> {
                 outcomes.push(SourceOutcome {
                     platform: SourcePlatform::PyPI,
                     period: *period,
-                    events: 0,
                     coverage,
                 });
             }
@@ -294,6 +289,93 @@ impl<'a> Collector<'a> {
             Stage::ResolvingPackageIdentities,
             StageState::Done {
                 detail: format!("{counted} attributed, {excluded} excluded"),
+            },
+        );
+
+        // ---- Per-repository commit attribution -------------------------
+        //
+        // This is what the maintenance dimension is built from: GitHub's
+        // period totals say how much work happened, but only an
+        // author-filtered per-repository query says which projects it
+        // happened in, and how much of each repository's activity was the
+        // developer's own.
+        //
+        // One query per repository per period, so the work is bounded by
+        // the concurrency limit rather than issued all at once.
+        progress.set(Stage::CollectingGitHubActivity, StageState::Running);
+        let own_repos: Vec<String> = repos
+            .iter()
+            .filter(|r| !r.is_fork && !r.is_external_to(login))
+            .map(|r| r.name_with_owner.clone())
+            .collect();
+
+        let mut attributed = 0usize;
+        let mut attribution_failures = 0usize;
+
+        for period in periods {
+            let mut batch: Vec<Event> = Vec::new();
+            for chunk in own_repos.chunks(self.config.max_concurrency.max(1)) {
+                let pending: Vec<_> = chunk
+                    .iter()
+                    .filter_map(|full| {
+                        full.split_once('/').map(|(owner, name)| {
+                            (full.clone(), owner.to_string(), name.to_string())
+                        })
+                    })
+                    .map(|(full, owner, name)| {
+                        let gh = &github;
+                        let author = node_id.clone();
+                        async move {
+                            let res = gh.repo_commit_counts(&owner, &name, &author, *period).await;
+                            (full, res)
+                        }
+                    })
+                    .collect();
+
+                for (full, res) in futures::future::join_all(pending).await {
+                    match res {
+                        Ok((mine, all)) if mine > 0 || all > 0 => {
+                            batch.push(github.repo_commit_event(
+                                login,
+                                &full,
+                                *period,
+                                mine,
+                                all,
+                                Utc::now(),
+                            ));
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            attribution_failures += 1;
+                            self.log(&format!("{full} ({}): {e}", period.label()));
+                        }
+                    }
+                }
+            }
+            attributed += self.store.put_events(&batch)?;
+            self.log(&format!(
+                "{}: attributed commits across {} repositories",
+                period.label(),
+                batch.len()
+            ));
+        }
+
+        if attribution_failures > 0 {
+            self.log(&format!(
+                "{attribution_failures} per-repository attribution queries failed"
+            ));
+        }
+
+        // Re-mark the stage done: the attribution pass reopened it, and
+        // leaving it Running would report an unfinished run.
+        gh_detail.push(format!("{attributed} repository attributions"));
+        if attribution_failures > 0 {
+            gh_detail.push(format!("{attribution_failures} attribution queries failed"));
+        }
+        progress.set(
+            Stage::CollectingGitHubActivity,
+            StageState::Done {
+                detail: gh_detail.join(", "),
             },
         );
 
@@ -366,13 +448,18 @@ impl<'a> Collector<'a> {
             StageState::Done {
                 detail: format!(
                     "{} packages with version history, {release_events} GitHub releases \
-                     ({bot_releases} automated)",
+                     ({bot_releases} automated), {attributed} repository attributions",
                     packages.len()
                 ),
             },
         );
 
-        Ok((outcomes, progress))
+        // Read the real total from storage. Summing per-stage tallies
+        // undercounted as stages were added, so the database is the
+        // authority on what was actually written.
+        let written = self.store.total_events()? as usize;
+
+        Ok((outcomes, progress, written))
     }
 
     async fn collect_crates_io(

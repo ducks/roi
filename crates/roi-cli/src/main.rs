@@ -173,7 +173,7 @@ async fn main() -> Result<()> {
 
             eprintln!("Collecting {login} across {} period(s)", periods.len());
             let mut collector = collect::Collector::new(&config, &mut store, token, cli.verbose);
-            let (outcomes, progress) = collector.run(&login, &periods).await?;
+            let (outcomes, progress, written) = collector.run(&login, &periods).await?;
 
             eprintln!();
             for (title, state) in &progress.stages {
@@ -190,8 +190,7 @@ async fn main() -> Result<()> {
                 eprintln!("{line}");
             }
 
-            let total: usize = outcomes.iter().map(|o| o.events).sum();
-            eprintln!("\n{total} events written to {}", config.database);
+            eprintln!("\n{written} events written to {}", config.database);
 
             let failed: Vec<_> = outcomes
                 .iter()
@@ -234,8 +233,14 @@ async fn main() -> Result<()> {
             let periods = resolve_period_pair(&config, baseline, comparison, ytd);
             let developer_id = format!("github:{login}");
 
-            let report =
-                metrics::build_report(&store, &developer_id, &login, periods, exclude_bots)?;
+            let report = metrics::build_report(
+                &store,
+                &developer_id,
+                &login,
+                periods,
+                exclude_bots,
+                config.maintenance_commit_threshold,
+            )?;
 
             let rendered = match format {
                 Format::Table => roi_report::markdown::to_summary_table(&report),

@@ -1287,6 +1287,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "clap",
+ "futures",
  "roi-analysis",
  "roi-core",
  "roi-identity",

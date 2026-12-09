@@ -84,6 +84,15 @@ pub enum EventKind {
     RepositoryCreated,
     RepositoryArchived,
     CommitAuthored,
+    /// Commits attributed to the developer in one specific repository
+    /// over a period.
+    ///
+    /// Deliberately distinct from [`EventKind::CommitAuthored`], which
+    /// carries daily timing but no repository. The two describe the same
+    /// commits from different angles, so summing both would double-count.
+    /// This kind answers "which projects did they work on", and is what
+    /// maintenance metrics are built from.
+    RepositoryCommitsAttributed,
     PullRequestOpened,
     PullRequestMerged,
     PullRequestReviewed,
@@ -347,6 +356,17 @@ mod tests {
             evidence: vec![],
         };
         assert_eq!(e.weight(), 683);
+    }
+
+    #[test]
+    fn repository_scoped_commits_are_a_distinct_kind_from_dated_commits() {
+        // They describe the same commits from different angles. Keeping
+        // them separate is what stops a total from double-counting.
+        assert_ne!(
+            EventKind::CommitAuthored,
+            EventKind::RepositoryCommitsAttributed
+        );
+        assert!(!EventKind::RepositoryCommitsAttributed.is_distribution());
     }
 
     #[test]

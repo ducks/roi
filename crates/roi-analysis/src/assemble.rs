@@ -379,6 +379,17 @@ pub fn build_report(
         ),
     );
 
+    // Private work is disclosed as a coverage limitation rather than
+    // counted. The figures above describe public activity only, and a
+    // developer whose work is mostly private would otherwise look
+    // inactive without explanation.
+    builder = builder.limitation(
+        "Private repositories are excluded entirely. Their names, commit counts and \
+         contributions never enter this report, so a developer who works mainly in private \
+         will show less observable activity than they produced."
+            .to_string(),
+    );
+
     let archived = store.repositories_archived_count()?;
     builder = builder.limitation(format!(
         "{archived} of the developer's repositories are archived in total. ROI does not yet \

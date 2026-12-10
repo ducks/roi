@@ -189,12 +189,21 @@ impl<'a> Collector<'a> {
         // a confident zero about data never collected.
         let mut external_repos: Vec<String> = Vec::new();
         let mut pr_search_truncated = false;
+        // Private repositories are counted but never named, so a report
+        // can disclose that private work exists without exposing it.
+        let mut private_contributions = 0usize;
 
         for period in periods {
             match github.contribution_totals(login, *period).await {
                 Ok(totals) => {
                     let prefix = format!("{}/", login.to_ascii_lowercase());
-                    for (repo, count) in &totals.by_repository {
+                    for (repo, count, is_private) in &totals.by_repository {
+                        // A private repository is never named in a
+                        // report, so it never enters the list.
+                        if *is_private {
+                            private_contributions += 1;
+                            continue;
+                        }
                         if *count > 0
                             && !repo.to_ascii_lowercase().starts_with(&prefix)
                             && !external_repos.contains(repo)
@@ -258,8 +267,9 @@ impl<'a> Collector<'a> {
         // contribution, and the commit breakdown cannot see it.
         for period in periods {
             match github.pull_request_repositories(login, *period).await {
-                Ok((repos, truncated)) => {
+                Ok((repos, truncated, private_seen)) => {
                     pr_search_truncated |= truncated;
+                    private_contributions += private_seen;
                     let prefix = format!("{}/", login.to_ascii_lowercase());
                     for repo in repos {
                         if !repo.to_ascii_lowercase().starts_with(&prefix)
@@ -456,6 +466,12 @@ impl<'a> Collector<'a> {
                 external_repos.len()
             ));
             attribution_targets.extend(external_repos.iter().cloned());
+        }
+        if private_contributions > 0 {
+            self.log(&format!(
+                "{private_contributions} private repository contribution(s) excluded; \
+                 private names and counts never enter a report"
+            ));
         }
         if pr_search_truncated {
             self.log(

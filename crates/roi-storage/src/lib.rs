@@ -28,6 +28,11 @@ pub enum StorageError {
     Serde(#[from] serde_json::Error),
     #[error("migration failed: {0}")]
     Migration(String),
+    /// A caller tried to store data from a private repository. Rejected
+    /// rather than stored, because a name that is never written cannot
+    /// leak into a public report.
+    #[error("refused to store private repository data: {0}")]
+    PrivateDataRejected(String),
 }
 
 pub type Result<T> = std::result::Result<T, StorageError>;

@@ -409,3 +409,30 @@ active in, across every period. A repository they contributed to in 2025
 still gets a 2026 query, which correctly returns zero. Counting that row
 would report a contribution in a period where none happened, which
 inflated the external count from 14 to 23 before the filter was added.
+
+### D32. Private repositories are excluded at collection, not at display
+
+Both GitHub queries that can name a repository now request `isPrivate`,
+and private ones are dropped before an event is built. `put_repository`
+additionally rejects a private record with an error rather than storing
+it.
+
+This fixed a real leak. Pull request discovery (D30) used an
+authenticated token, which sees private repositories, and the reference
+account's report named six private employer repositories along with
+commit counts in them: 62 to one, 56 to another. The brief forbids
+exactly this, and the first implementation did it within an hour of the
+feature being added.
+
+Filtering at display would have been wrong. A name that is stored can be
+leaked by a future query, an export, a log line or a backup, and every
+one of those would need the same filter. A name never written cannot
+leak, so the check sits at the boundary and the storage layer refuses
+as a second line of defence.
+
+Private contributions are counted and disclosed as a report limitation,
+so a developer who works mainly in private is explained rather than made
+to look inactive. 78 were excluded for the reference account.
+
+The purge was done by rebuilding the database rather than deleting rows.
+A targeted delete risks missing a table, and recollection is cheap.

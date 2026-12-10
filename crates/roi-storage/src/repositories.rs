@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use roi_core::{Period, SourcePlatform};
 use rusqlite::params;
 
-use crate::{Result, Store};
+use crate::{Result, StorageError, Store};
 
 /// Repository metadata as collected from a forge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,7 +22,19 @@ pub struct RepoRecord {
 }
 
 impl Store {
+    /// Store repository metadata.
+    ///
+    /// Private repositories are rejected rather than stored. The adapter
+    /// already filters them, so reaching here means a caller forgot, and
+    /// a name that is never written cannot leak into a report. Returning
+    /// an error rather than silently skipping makes the mistake loud.
     pub fn put_repository(&self, repo: &RepoRecord) -> Result<i64> {
+        if repo.is_private {
+            return Err(StorageError::PrivateDataRejected(
+                repo.name_with_owner.clone(),
+            ));
+        }
+
         self.conn().execute(
             "INSERT INTO repositories (
                  platform, name_with_owner, created_at, is_fork, is_archived,
@@ -260,6 +272,26 @@ mod tests {
 
     fn at(y: i32, m: u32, d: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn a_private_repository_is_refused_rather_than_stored() {
+        // Defence in depth. The adapter filters these out, so arriving
+        // here is a bug, and a loud error beats a silent skip.
+        let store = Store::open_in_memory().unwrap();
+        let mut r = repo("ducks/secret", Some(at(2026, 1, 1)), false);
+        r.is_private = true;
+
+        assert!(matches!(
+            store.put_repository(&r),
+            Err(StorageError::PrivateDataRejected(_))
+        ));
+
+        let n: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM repositories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "no trace of the private repository may remain");
     }
 
     #[test]

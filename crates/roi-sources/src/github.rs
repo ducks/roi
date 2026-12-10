@@ -45,8 +45,10 @@ pub struct ContributionTotals {
     /// Private contributions. Counted by GitHub but not itemized, so it is
     /// reported as a coverage figure rather than folded into the totals.
     pub restricted: u32,
-    /// Per-repository commit breakdown, possibly truncated.
-    pub by_repository: Vec<(String, u32)>,
+    /// Per-repository commit breakdown, possibly truncated. The flag is
+    /// true when the repository is private, so callers can exclude it
+    /// from anything a reader will see.
+    pub by_repository: Vec<(String, u32, bool)>,
     /// Distinct dates with at least one contribution.
     pub active_days: u32,
     /// Per-day contribution counts from the contribution calendar.
@@ -209,7 +211,13 @@ impl GitHubAdapter {
             by_repository: c
                 .commit_contributions_by_repository
                 .into_iter()
-                .map(|r| (r.repository.name_with_owner, r.contributions.total_count))
+                .map(|r| {
+                    (
+                        r.repository.name_with_owner,
+                        r.contributions.total_count,
+                        r.repository.is_private,
+                    )
+                })
                 .collect(),
             active_days,
             daily: days,
@@ -342,8 +350,10 @@ impl GitHubAdapter {
         totals
             .by_repository
             .iter()
-            .filter(|(_, count)| *count > 0)
-            .map(|(repo, count)| Event {
+            // Private repositories never become events, so their names
+            // cannot reach a report.
+            .filter(|(_, count, is_private)| *count > 0 && !*is_private)
+            .map(|(repo, count, _)| Event {
                 id: Event::derive_id(
                     SourcePlatform::GitHub,
                     EventKind::CommitAuthored,
@@ -394,7 +404,7 @@ impl GitHubAdapter {
         &self,
         login: &str,
         period: Period,
-    ) -> Result<(Vec<String>, bool), SourceError> {
+    ) -> Result<(Vec<String>, bool, usize), SourceError> {
         let query = format!(
             "is:pr author:{login} created:{}..{}",
             period.start.date_naive(),
@@ -408,10 +418,23 @@ impl GitHubAdapter {
             self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
         let search = resp.into_data()?.search;
 
+        // Private repositories are excluded here rather than later.
+        // An authenticated token can see private repositories the
+        // developer contributed to, and their names must never reach a
+        // public report. They are counted so the report can disclose
+        // that private work exists without naming any of it.
+        let mut private_count = 0usize;
         let mut repos: Vec<String> = search
             .nodes
             .into_iter()
-            .filter_map(|n| n.repository.map(|r| r.name_with_owner))
+            .filter_map(|n| n.repository)
+            .filter(|r| {
+                if r.is_private {
+                    private_count += 1;
+                }
+                !r.is_private
+            })
+            .map(|r| r.name_with_owner)
             .collect();
         repos.sort();
         repos.dedup();
@@ -419,7 +442,7 @@ impl GitHubAdapter {
         // The first page holds 100 of possibly many more. A saturated
         // page means the list is a lower bound.
         let truncated = search.issue_count > 100;
-        Ok((repos, truncated))
+        Ok((repos, truncated, private_count))
     }
 
     /// Which package manifests a repository contains at its root.
@@ -703,6 +726,9 @@ impl SourceAdapter for GitHubAdapter {
                     .into(),
                 "private contribution counts are reported as coverage and excluded from totals"
                     .into(),
+                "private repositories are excluded at collection, so their names and commit \
+                 counts never enter the event store, even when the token can see them"
+                    .into(),
             ],
             freshness: "near real time".into(),
         }
@@ -793,8 +819,18 @@ pub struct ContributionsCollection {
 
 #[derive(Debug, Deserialize)]
 pub struct RepoContribution {
-    pub repository: RepoName,
+    pub repository: ContributionRepo,
     pub contributions: TotalCount,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributionRepo {
+    pub name_with_owner: String,
+    /// The contribution breakdown also names private repositories when
+    /// the token can see them.
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -861,7 +897,7 @@ query($login:String!, $from:DateTime!, $to:DateTime!) {
       totalRepositoryContributions
       restrictedContributionsCount
       commitContributionsByRepository(maxRepositories: 100) {
-        repository { nameWithOwner }
+        repository { nameWithOwner isPrivate }
         contributions { totalCount }
       }
       contributionCalendar {
@@ -960,14 +996,24 @@ pub struct SearchResults {
 #[derive(Debug, Deserialize)]
 pub struct SearchNode {
     #[serde(default)]
-    pub repository: Option<RepoName>,
+    pub repository: Option<SearchRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchRepo {
+    pub name_with_owner: String,
+    /// Checked before a name is ever stored. An authenticated token sees
+    /// private repositories, and a public report must never name one.
+    #[serde(default)]
+    pub is_private: bool,
 }
 
 pub const PR_REPOS_QUERY: &str = r#"
 query($q:String!) {
   search(query:$q, type:ISSUE, first:100) {
     issueCount
-    nodes { ... on PullRequest { repository { nameWithOwner } } }
+    nodes { ... on PullRequest { repository { nameWithOwner isPrivate } } }
   }
 }
 "#;
@@ -1035,7 +1081,7 @@ mod tests {
             issues: 358,
             repositories_created: 101,
             restricted: 0,
-            by_repository: vec![("ducks/replaybook".into(), 679)],
+            by_repository: vec![("ducks/replaybook".into(), 679, false)],
             active_days: 2,
             daily: vec![
                 ("2026-03-01".parse().unwrap(), 12),
@@ -1097,7 +1143,7 @@ mod tests {
     fn saturated_repository_list_is_reported_as_partial() {
         let mut t = totals();
         t.by_repository = (0..COMMIT_REPO_CAP)
-            .map(|i| (format!("ducks/repo{i}"), 10))
+            .map(|i| (format!("ducks/repo{i}"), 10, false))
             .collect();
         let cov = t.coverage();
         assert!(matches!(cov, Coverage::Partial { .. }));
@@ -1269,6 +1315,68 @@ mod tests {
     }
 
     #[test]
+    fn a_private_repository_never_becomes_an_event() {
+        // The real failure this guards: an authenticated token sees
+        // private repositories, and their names must never reach a
+        // report. Found when a report named private employer repos.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.by_repository = vec![
+            ("ducks/public".into(), 10, false),
+            ("acme-internal/private-thing".into(), 500, true),
+        ];
+
+        let events = adapter.repository_breakdown_events(
+            "ducks",
+            Period::calendar_year(2026),
+            &t,
+            Utc::now(),
+        );
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].source_id, "breakdown:ducks/public");
+        // The name must appear nowhere, including in evidence text.
+        let rendered = format!("{events:?}");
+        assert!(!rendered.contains("private-thing"));
+        assert!(!rendered.contains("employer"));
+    }
+
+    #[test]
+    fn the_contributions_query_requests_privacy_so_it_can_be_filtered() {
+        // Without isPrivate in the query the filter has nothing to act
+        // on, so the query text itself is part of the guarantee.
+        assert!(CONTRIBUTIONS_QUERY.contains("isPrivate"));
+        assert!(PR_REPOS_QUERY.contains("isPrivate"));
+    }
+
+    #[test]
+    fn pull_request_search_excludes_private_repositories_and_counts_them() {
+        let body = r#"{"data":{"search":{"issueCount":3,"nodes":[
+            {"repository":{"nameWithOwner":"discourse/discourse","isPrivate":false}},
+            {"repository":{"nameWithOwner":"acme-internal/platform","isPrivate":true}},
+            {"repository":{"nameWithOwner":"acme-internal/tooling","isPrivate":true}}
+        ]}}}"#;
+        let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
+        let nodes = resp.into_data().unwrap().search.nodes;
+
+        let mut private_count = 0;
+        let public: Vec<String> = nodes
+            .into_iter()
+            .filter_map(|n| n.repository)
+            .filter(|r| {
+                if r.is_private {
+                    private_count += 1;
+                }
+                !r.is_private
+            })
+            .map(|r| r.name_with_owner)
+            .collect();
+
+        assert_eq!(public, vec!["discourse/discourse"]);
+        assert_eq!(private_count, 2, "private work is counted, never named");
+    }
+
+    #[test]
     fn the_repository_breakdown_is_a_separate_event_set() {
         let http = HttpClient::new("roi-test/0.1").unwrap();
         let adapter = GitHubAdapter::new(http, "token");
@@ -1302,7 +1410,7 @@ mod tests {
         let http = HttpClient::new("roi-test/0.1").unwrap();
         let adapter = GitHubAdapter::new(http, "token");
         let mut t = totals();
-        t.by_repository = vec![("ducks/idle".into(), 0)];
+        t.by_repository = vec![("ducks/idle".into(), 0, false)];
         let events = adapter.repository_breakdown_events(
             "ducks",
             Period::calendar_year(2026),

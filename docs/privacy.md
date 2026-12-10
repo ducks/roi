@@ -19,7 +19,13 @@ Publicly accessible software development metadata only:
 
 ## What is not collected
 
-- Private repositories or their names.
+- Private repositories or their names. Collection runs with an
+  authenticated token that can see them, so they are filtered at the
+  point of collection rather than at display. A name that is never
+  stored cannot leak through an export, a log, or a backup. The storage
+  layer refuses a private record outright as a second line of defence.
+  Their existence is disclosed as a report limitation, counted but never
+  named.
 - Repository contents, diffs or commit messages.
 - Email addresses.
 - Anything requiring authentication as the analyzed developer.

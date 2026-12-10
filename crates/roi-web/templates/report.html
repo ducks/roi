@@ -41,7 +41,7 @@
     measurement. Unavailable means a source could not be read, and its
     absence must not be read as zero.
   </p>
-  <table>
+  <div class="wide table-wrap"><table>
     <thead>
       <tr><th scope="col">Source</th><th scope="col">{{ baseline_label }}</th><th scope="col">{{ comparison_label }}</th></tr>
     </thead>
@@ -54,7 +54,7 @@
       </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
 </section>
 
 {% for section in sections %}
@@ -65,7 +65,7 @@
   {% if section.metrics.is_empty() %}
   <p class="empty">No metrics in this dimension were collected in this run.</p>
   {% else %}
-  <table class="metrics">
+  <div class="wide table-wrap"><table class="metrics">
     <thead>
       <tr>
         <th scope="col">Metric</th>
@@ -97,7 +97,7 @@
       </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% endif %}
 </section>
 {% endfor %}

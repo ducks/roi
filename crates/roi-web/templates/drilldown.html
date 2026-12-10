@@ -6,7 +6,7 @@
 <nav class="breadcrumb"><a href="/developer/{{ login }}">{{ login }}</a> / {{ metric_title }}</nav>
 <h1>{{ metric_title }}</h1>
 
-<table class="metrics">
+<div class="wide table-wrap"><table class="metrics">
   <thead>
     <tr>
       <th scope="col">Period</th><th scope="col" class="num">Value</th><th scope="col">Coverage</th>
@@ -17,7 +17,7 @@
     <tr><th scope="row">{{ comparison_label }}</th><td class="num">{{ comparison }}</td><td>{{ comparison_coverage }}</td></tr>
     <tr><th scope="row">Change</th><td class="num">{{ change }}</td><td>{{ normalized_note }}</td></tr>
   </tbody>
-</table>
+</table></div>
 
 <section class="definition">
   <h2>What this counts</h2>
@@ -39,7 +39,7 @@
     The individual events behind this number, with the source reference that
     produced each one.
   </p>
-  <table class="events">
+  <div class="wide table-wrap"><table class="events">
     <thead>
       <tr>
         <th scope="col">Date</th><th scope="col">Source</th><th scope="col">Subject</th>
@@ -61,7 +61,7 @@
       </tr>
       {% endfor %}
     </tbody>
-  </table>
+  </table></div>
   {% if truncated %}
   <p class="fine">Showing the first {{ events.len() }} observations.</p>
   {% endif %}

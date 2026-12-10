@@ -85,20 +85,27 @@ a:hover { text-decoration-thickness: 2px; }
 
 /* ---- Layout ---------------------------------------------------------- */
 
+/* The bar spans the viewport so its rule reaches both edges; an inner
+ * wrapper aligns the contents with the content column. */
 header.site {
+  border-bottom: 1px solid var(--border);
+}
+
+header.site > .shell {
   display: flex;
   align-items: center;
   gap: 1.5rem;
   flex-wrap: wrap;
-  padding: 1.25rem clamp(1rem, 4vw, 3rem);
-  border-bottom: 1px solid var(--border);
+  max-width: min(96vw, 1100px);
+  margin: 0 auto;
+  padding: 1.25rem clamp(1rem, 5vw, 2.5rem);
 }
 
 .brand { display: flex; align-items: baseline; gap: 0.6rem; text-decoration: none; color: var(--fg); }
 .brand-mark { font-family: var(--mono); font-weight: 700; font-size: 1.3rem; letter-spacing: 0.04em; }
 .brand-sub { color: var(--fg-muted); font-size: 0.85rem; }
 
-header.site nav { display: flex; gap: 1.25rem; margin-left: auto; flex-wrap: wrap; font-size: 0.92rem; }
+header.site .shell nav { display: flex; gap: 1.25rem; margin-left: auto; flex-wrap: wrap; font-size: 0.92rem; }
 
 /* The generic button rule below sets padding, font and display, which
  * this inherits. Without resetting them the fixed 2rem box is stretched
@@ -133,17 +140,43 @@ header.site nav { display: flex; gap: 1.25rem; margin-left: auto; flex-wrap: wra
 [data-theme="light"] .theme-toggle .icon-light { display: none; }
 [data-theme="light"] .theme-toggle .icon-dark { display: inline; }
 
+/* The page is as wide as its reading column, so prose sits centred
+ * rather than hugging the left of a wider container. Tables and other
+ * wide content opt out below with .wide, which breaks out of the
+ * measure while staying inside the viewport. */
 main {
-  max-width: 1040px;
+  max-width: 78ch;
   margin: 0 auto;
-  padding: clamp(1.5rem, 4vw, 3rem) clamp(1rem, 4vw, 3rem) 4rem;
+  padding: clamp(1.5rem, 4vw, 3rem) clamp(1rem, 5vw, 2.5rem) 4rem;
+}
+
+/* Content that needs more room than the reading measure: comparison
+ * tables, the account directory, the stat grid. Capped so it stays
+ * readable on a wide display. */
+.wide {
+  width: min(96vw, 1100px);
+  margin-inline: calc(50% - min(48vw, 550px));
+}
+
+/* Below the reading measure there is no surplus width to claim, and the
+ * negative margin would pull content outside the viewport. */
+@media (max-width: 80ch) {
+  .wide {
+    width: 100%;
+    margin-inline: 0;
+  }
 }
 
 footer.site {
   border-top: 1px solid var(--border);
-  padding: 2rem clamp(1rem, 4vw, 3rem);
   color: var(--fg-muted);
   font-size: 0.88rem;
+}
+
+footer.site > .shell {
+  max-width: min(96vw, 1100px);
+  margin: 0 auto;
+  padding: 2rem clamp(1rem, 5vw, 2.5rem);
 }
 footer.site p { max-width: var(--measure); margin: 0 0 0.5rem; }
 
@@ -190,7 +223,6 @@ code { font-family: var(--mono); }
   background: var(--bg-raised);
   border: 1px solid var(--border);
   border-radius: 8px;
-  max-width: 640px;
 }
 .lookup label { display: block; font-size: 0.85rem; color: var(--fg-muted); margin-bottom: 0.4rem; }
 .lookup-row { display: flex; gap: 0.6rem; }
@@ -238,7 +270,7 @@ button:hover, .button:hover { filter: brightness(1.1); }
 
 .stat-row {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 1rem;
   margin: 1.25rem 0;
 }
@@ -259,6 +291,12 @@ table {
   border-collapse: collapse;
   margin: 1rem 0;
   font-size: 0.92rem;
+}
+
+/* A table wider than the reading measure scrolls rather than
+ * overflowing, so a narrow viewport stays usable. */
+.table-wrap {
+  overflow-x: auto;
 }
 th, td {
   text-align: left;
@@ -376,7 +414,7 @@ tr.automated { color: var(--fg-muted); }
 .dimension { scroll-margin-top: 1.5rem; }
 
 @media (max-width: 640px) {
-  header.site nav { margin-left: 0; width: 100%; }
+  header.site .shell nav { margin-left: 0; width: 100%; }
   .bar-cell { display: none; }
   .report-meta { gap: 1rem; }
   table { font-size: 0.86rem; }

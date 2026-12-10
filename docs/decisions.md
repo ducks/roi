@@ -436,3 +436,25 @@ to look inactive. 78 were excluded for the reference account.
 
 The purge was done by rebuilding the database rather than deleting rows.
 A targeted delete risks missing a table, and recollection is cheap.
+
+### D33. Pull request search pages rather than reading one page
+
+`pull_request_repositories` follows `pageInfo` cursors instead of taking
+the first 100 results.
+
+Found by the account owner noticing a specific public repository was
+missing. The reference account opened 651 pull requests in the
+comparison period, and the first page covered only 8 repositories,
+because results arrive newest-first and a developer's recent activity
+concentrates in whatever they are working on now.
+
+The systematic bias is the point: a single page over-represents a
+developer's busiest repositories and under-represents the occasional
+contribution to someone else's project, which is precisely the activity
+the external contributions metric exists to measure. Paging raised the
+external repository count from 10 to 17 and the excluded private count
+from 78 to 306.
+
+GitHub's search API refuses to return results past 1,000, so the loop
+stops before requesting a page that would error, and reports the set as
+a lower bound rather than as complete.

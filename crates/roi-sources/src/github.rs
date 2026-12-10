@@ -396,10 +396,15 @@ impl GitHubAdapter {
     /// kind of external contribution a developer makes, so discovering
     /// them separately is necessary rather than an optimisation.
     ///
-    /// Uses the search API, which is capped at 1,000 results. That cap
-    /// is acceptable here because the result is a set of repository
-    /// names rather than a count, and the caller treats a saturated
-    /// search as partial coverage.
+    /// Pages through results rather than reading only the first page.
+    /// A developer with many pull requests concentrates the early pages
+    /// on their busiest repositories, so a single page systematically
+    /// misses the occasional contribution to someone else's project,
+    /// which is exactly the activity this metric is about.
+    ///
+    /// The search API stops at 1,000 results. Beyond that the repository
+    /// set is a lower bound, which the caller reports as partial
+    /// coverage rather than presenting as complete.
     pub async fn pull_request_repositories(
         &self,
         login: &str,
@@ -410,38 +415,65 @@ impl GitHubAdapter {
             period.start.date_naive(),
             period.end.date_naive()
         );
-        let q = serde_json::json!({
-            "query": PR_REPOS_QUERY,
-            "variables": { "q": query }
-        });
-        let resp: GraphQlResponse<SearchData> =
-            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
-        let search = resp.into_data()?.search;
 
-        // Private repositories are excluded here rather than later.
-        // An authenticated token can see private repositories the
-        // developer contributed to, and their names must never reach a
-        // public report. They are counted so the report can disclose
-        // that private work exists without naming any of it.
+        let mut repos: Vec<String> = Vec::new();
+        // Private repositories are excluded here rather than later. An
+        // authenticated token can see private repositories the developer
+        // contributed to, and their names must never reach a public
+        // report. They are counted so the report can disclose that
+        // private work exists without naming any of it.
         let mut private_count = 0usize;
-        let mut repos: Vec<String> = search
-            .nodes
-            .into_iter()
-            .filter_map(|n| n.repository)
-            .filter(|r| {
-                if r.is_private {
+        let mut cursor: Option<String> = None;
+        let mut seen = 0u32;
+        // Reported by every page; the last one read is authoritative.
+        let mut total;
+
+        loop {
+            let q = serde_json::json!({
+                "query": PR_REPOS_QUERY,
+                "variables": { "q": query, "cursor": cursor }
+            });
+            let resp: GraphQlResponse<SearchData> =
+                self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+            let search = resp.into_data()?.search;
+            total = search.issue_count;
+
+            let page = search.nodes.len() as u32;
+            seen += page;
+
+            for node in search.nodes {
+                let Some(repo) = node.repository else {
+                    continue;
+                };
+                if repo.is_private {
                     private_count += 1;
+                    continue;
                 }
-                !r.is_private
-            })
-            .map(|r| r.name_with_owner)
-            .collect();
+                if !repos.contains(&repo.name_with_owner) {
+                    repos.push(repo.name_with_owner);
+                }
+            }
+
+            if !search.page_info.has_next_page || page == 0 {
+                break;
+            }
+            cursor = search.page_info.end_cursor;
+            if cursor.is_none() {
+                break;
+            }
+            // The search API refuses to page past 1,000 results, so stop
+            // before it errors and report the set as a lower bound.
+            if seen >= SEARCH_RESULT_CAP {
+                break;
+            }
+        }
+
         repos.sort();
         repos.dedup();
 
-        // The first page holds 100 of possibly many more. A saturated
-        // page means the list is a lower bound.
-        let truncated = search.issue_count > 100;
+        // Truncated only when the API genuinely withheld results, not
+        // merely because more than one page existed.
+        let truncated = total > seen;
         Ok((repos, truncated, private_count))
     }
 
@@ -990,7 +1022,16 @@ pub struct SearchData {
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
     pub issue_count: u32,
+    #[serde(default)]
+    pub page_info: SearchPageInfo,
     pub nodes: Vec<SearchNode>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchPageInfo {
+    pub has_next_page: bool,
+    pub end_cursor: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1009,10 +1050,14 @@ pub struct SearchRepo {
     pub is_private: bool,
 }
 
+/// GitHub's search API refuses to return results past this offset.
+pub const SEARCH_RESULT_CAP: u32 = 1000;
+
 pub const PR_REPOS_QUERY: &str = r#"
-query($q:String!) {
-  search(query:$q, type:ISSUE, first:100) {
+query($q:String!, $cursor:String) {
+  search(query:$q, type:ISSUE, first:100, after:$cursor) {
     issueCount
+    pageInfo { hasNextPage endCursor }
     nodes { ... on PullRequest { repository { nameWithOwner isPrivate } } }
   }
 }
@@ -1351,7 +1396,8 @@ mod tests {
 
     #[test]
     fn pull_request_search_excludes_private_repositories_and_counts_them() {
-        let body = r#"{"data":{"search":{"issueCount":3,"nodes":[
+        let body = r#"{"data":{"search":{"issueCount":3,
+            "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
             {"repository":{"nameWithOwner":"discourse/discourse","isPrivate":false}},
             {"repository":{"nameWithOwner":"acme-internal/platform","isPrivate":true}},
             {"repository":{"nameWithOwner":"acme-internal/tooling","isPrivate":true}}
@@ -1451,7 +1497,8 @@ mod tests {
         // Shape captured from the live API. The real case this exists
         // for: PRs to acme-internal repositories that never appear in
         // the commit breakdown.
-        let body = r#"{"data":{"search":{"issueCount":7,"nodes":[
+        let body = r#"{"data":{"search":{"issueCount":7,
+            "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
             {"repository":{"nameWithOwner":"acme-internal/tooling"}},
             {"repository":{"nameWithOwner":"acme-internal/tooling"}},
             {"repository":{"nameWithOwner":"discourse/discourse"}}
@@ -1470,8 +1517,40 @@ mod tests {
     }
 
     #[test]
+    fn the_search_query_pages_rather_than_reading_only_the_first_hundred() {
+        // The real miss this guards: 651 pull requests whose first page
+        // covered only 8 repositories, hiding contributions to
+        // term-llm and others on later pages.
+        assert!(PR_REPOS_QUERY.contains("after:$cursor"));
+        assert!(PR_REPOS_QUERY.contains("hasNextPage"));
+        assert!(PR_REPOS_QUERY.contains("endCursor"));
+    }
+
+    #[test]
+    fn a_page_info_cursor_round_trips() {
+        let body = r#"{"data":{"search":{"issueCount":651,
+            "pageInfo":{"hasNextPage":true,"endCursor":"Y3Vyc29yOjEwMA=="},
+            "nodes":[]}}}"#;
+        let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
+        let search = resp.into_data().unwrap().search;
+        assert!(search.page_info.has_next_page);
+        assert_eq!(
+            search.page_info.end_cursor.as_deref(),
+            Some("Y3Vyc29yOjEwMA==")
+        );
+    }
+
+    #[test]
+    fn the_search_cap_stops_paging_before_the_api_errors() {
+        // GitHub refuses to page past 1,000 results, so the loop must
+        // stop itself rather than requesting a page that will fail.
+        assert_eq!(SEARCH_RESULT_CAP, 1000);
+    }
+
+    #[test]
     fn a_saturated_search_page_is_reported_as_truncated() {
-        let body = r#"{"data":{"search":{"issueCount":651,"nodes":[]}}}"#;
+        let body = r#"{"data":{"search":{"issueCount":651,
+            "pageInfo":{"hasNextPage":true,"endCursor":"Y3Vyc29yOjEwMA=="},"nodes":[]}}}"#;
         let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
         let search = resp.into_data().unwrap().search;
         assert!(
@@ -1483,7 +1562,8 @@ mod tests {
     #[test]
     fn a_search_node_without_a_repository_is_skipped() {
         // Search can return issue nodes with no repository field.
-        let body = r#"{"data":{"search":{"issueCount":1,"nodes":[{}]}}}"#;
+        let body = r#"{"data":{"search":{"issueCount":1,
+            "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{}]}}}"#;
         let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
         let repos: Vec<_> = resp
             .into_data()

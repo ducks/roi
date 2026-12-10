@@ -515,3 +515,26 @@ non-zero, naming the byte threshold and stating that GitHub reports
 current bytes rather than what was written during the period. The number
 is the best signal available and is worth showing, but it must never be
 mistaken for historical evidence.
+
+### D36. The language threshold is applied per repository
+
+`languages_used_in` judges a language's share within each repository and
+counts how many repositories it clears, rather than measuring its share
+of a developer's total bytes.
+
+The global version was wrong and the account owner caught it: the metric
+reported 3 languages for someone who works in six. One large Rust
+project was 64% of all bytes, which pushed everything else toward the
+floor. Nix sat under 1% globally despite appearing in 78 repositories,
+and Ruby under 3% despite 19.
+
+Breadth is about how widely a language is used, not how many bytes it
+accounts for. A global share measures the latter and calls it the
+former. Per repository, the count went from 3 to 15 and includes every
+language the owner named.
+
+The threshold still earns its place within a repository. Nix clears 5%
+in 11 repositories and falls below it in 73, which is a `flake.nix`
+beside a project written in something else. That is exactly the
+"generated config file is not adoption" rule, applied where it is
+meaningful rather than where one big project drowns it out.

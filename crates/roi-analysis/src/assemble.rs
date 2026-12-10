@@ -337,10 +337,10 @@ pub fn build_report(
         } else {
             Coverage::Partial {
                 note: format!(
-                    "counts languages above {:.0}% of repository bytes as measured today, \
-                     across repositories worked on in this period. GitHub reports current \
-                     bytes, not what was written during the period, so this is current-state \
-                     evidence rather than historical",
+                    "counts a language once it exceeds {:.0}% of a repository's bytes, in \
+                     at least one repository worked on during this period. GitHub reports \
+                     current bytes, not what was written during the period, so this is \
+                     current-state evidence rather than historical",
                     language_threshold * 100.0
                 ),
             }

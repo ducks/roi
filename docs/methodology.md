@@ -197,8 +197,12 @@ Both are set in `roi.toml` and reported with the metric.
 Some metrics are the best available signal while still being poor
 evidence. They are kept and labelled rather than dropped.
 
-**Language breadth.** GitHub reports current bytes per language, not
-historical usage. A repository rewritten from Python to Rust reports both
+**Language breadth.** The byte-share threshold is applied within each
+repository, not across a developer's total bytes. A global share lets
+one large project dominate, so a language used in dozens of small
+repositories falls below the floor while contributing real breadth.
+
+GitHub reports current bytes per language, not historical usage. A repository rewritten from Python to Rust reports both
 today regardless of which year the Rust appeared. Ecosystem entry,
 derived from dated first publications, is the stronger breadth signal
 because publishing is a dated, deliberate act.

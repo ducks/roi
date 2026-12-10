@@ -248,46 +248,65 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
-    /// Languages above a byte-share threshold, across repositories the
-    /// developer committed to during a period.
+    /// Languages the developer used meaningfully in repositories they
+    /// worked on during a period.
     ///
-    /// Weak evidence, and labelled as such wherever it appears. GitHub
-    /// reports bytes as they are today, so a repository rewritten from
-    /// one language to another reports both regardless of when either
-    /// was written. The share threshold exists so a generated config
-    /// file is not read as adopting a language.
-    pub fn languages_used_in(&self, period: Period, min_share: f64) -> Result<Vec<String>> {
+    /// The threshold is applied **per repository**, not to a global byte
+    /// total. A global share lets one large project dominate: in the
+    /// reference account Rust is 64% of all bytes while Nix, used
+    /// deliberately in 78 separate repositories, is under 1% and would
+    /// be discarded. Breadth is about how widely a language is used, not
+    /// how many bytes it accounts for.
+    ///
+    /// Within a repository the threshold still does its job, keeping a
+    /// generated config file or a stray snippet from registering as
+    /// adopting a language.
+    ///
+    /// Returns each language with the number of repositories it clears
+    /// the threshold in, most widespread first.
+    ///
+    /// Still weak evidence, and labelled as such wherever it appears.
+    /// GitHub reports bytes as they are today, so a repository rewritten
+    /// from one language to another reports both regardless of when
+    /// either was written.
+    pub fn languages_used_in(&self, period: Period, min_share: f64) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn().prepare(
-            "SELECT l.language, SUM(l.bytes) AS total
+            "WITH active AS (
+                 SELECT r.id FROM repositories r
+                 WHERE r.is_fork = 0
+                   AND EXISTS (
+                       SELECT 1 FROM events e
+                       WHERE e.kind = 'repository_commits_attributed'
+                         AND e.source_id = r.name_with_owner
+                         AND e.weight > 0
+                         AND e.occurred_at >= ?1 AND e.occurred_at < ?2
+                   )
+             ),
+             repo_totals AS (
+                 SELECT repository_id, SUM(bytes) AS total
+                 FROM repository_languages
+                 WHERE repository_id IN (SELECT id FROM active)
+                 GROUP BY repository_id
+             )
+             SELECT l.language, COUNT(*) AS repos
              FROM repository_languages l
-             JOIN repositories r ON r.id = l.repository_id
-             WHERE r.is_fork = 0
-               AND EXISTS (
-                   SELECT 1 FROM events e
-                   WHERE e.kind = 'repository_commits_attributed'
-                     AND e.source_id = r.name_with_owner
-                     AND e.weight > 0
-                     AND e.occurred_at >= ?1 AND e.occurred_at < ?2
-               )
+             JOIN repo_totals t ON t.repository_id = l.repository_id
+             WHERE l.repository_id IN (SELECT id FROM active)
+               AND t.total > 0
+               AND (CAST(l.bytes AS REAL) / t.total) >= ?3
              GROUP BY l.language
-             ORDER BY total DESC",
+             ORDER BY repos DESC, l.language ASC",
         )?;
+
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                min_share
+            ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )?;
-
-        let counted: Vec<(String, i64)> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
-        let total: i64 = counted.iter().map(|(_, b)| *b).sum();
-        if total == 0 {
-            return Ok(Vec::new());
-        }
-
-        Ok(counted
-            .into_iter()
-            .filter(|(_, bytes)| (*bytes as f64 / total as f64) >= min_share)
-            .map(|(lang, _)| lang)
-            .collect())
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// Total archived repositories.
@@ -474,7 +493,56 @@ mod tests {
         let langs = store
             .languages_used_in(Period::calendar_year(2026), 0.05)
             .unwrap();
-        assert_eq!(langs, vec!["Rust".to_string()]);
+        assert_eq!(langs, vec![("Rust".to_string(), 1)]);
+    }
+
+    #[test]
+    fn a_language_used_widely_but_in_small_amounts_still_counts() {
+        // The failure this guards: Nix appears in 78 repositories of the
+        // reference account but under 1% of total bytes, because one
+        // large Rust project dominates. Judging share per repository
+        // keeps it, because breadth is about how widely a language is
+        // used rather than how many bytes it occupies.
+        let store = Store::open_in_memory().unwrap();
+
+        // One enormous Rust repository.
+        let big = store
+            .put_repository(&repo("ducks/big", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        store
+            .put_repository_language(big, "Rust", 10_000_000)
+            .unwrap();
+
+        // Three small repositories that are mostly Nix.
+        for i in 0..3 {
+            let id = store
+                .put_repository(&repo(
+                    &format!("ducks/small{i}"),
+                    Some(at(2024, 1, 1)),
+                    false,
+                ))
+                .unwrap();
+            store.put_repository_language(id, "Nix", 5_000).unwrap();
+        }
+
+        let mut store = store;
+        let mut events = vec![repo_commit_event("ducks/big", at(2026, 5, 1), 10, false)];
+        for i in 0..3 {
+            events.push(repo_commit_event(
+                &format!("ducks/small{i}"),
+                at(2026, 5, 1),
+                5,
+                false,
+            ));
+        }
+        store.put_events(&events).unwrap();
+
+        let langs = store
+            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .unwrap();
+
+        // Nix is 0.15% of all bytes but 100% of three repositories.
+        assert_eq!(langs, vec![("Nix".to_string(), 3), ("Rust".to_string(), 1)]);
     }
 
     #[test]
@@ -503,7 +571,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             langs,
-            vec!["Rust".to_string()],
+            vec![("Rust".to_string(), 1)],
             "a repository untouched in the period says nothing about it"
         );
     }

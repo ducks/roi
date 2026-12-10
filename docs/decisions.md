@@ -538,3 +538,44 @@ in 11 repositories and falls below it in 73, which is a `flake.nix`
 beside a project written in something else. That is exactly the
 "generated config file is not adoption" rule, applied where it is
 meaningful rather than where one big project drowns it out.
+
+### D37. A measured value with no valid comparison is still worth showing
+
+`MetricRow::has_standalone_value` distinguishes "measured, but the two
+periods cannot be compared" from "not collected". Renderers show the
+former as a figure labelled `snapshot` rather than dropping it.
+
+Three dimensions rendered their caveat text followed by "no metrics in
+this dimension were collected", which was false in every case. Quality
+had a real zero, adoption had 6,751 measured downloads, and efficiency
+had 17 measurable projects. All three were filtered out by a single
+`is_comparable()` check that conflated two different things.
+
+Lifetime downloads are the clearest case. The total is a real
+measurement of the collection instant. Comparing it across periods
+would be meaningless, but discarding it tells the reader nothing was
+found when something was. The row now shows the figure with
+`Unsupported` coverage and `snapshot` in place of a change, which is
+exactly what it is.
+
+### D38. Cumulative totals take the latest reading per subject
+
+`latest_cumulative` previously filtered on a single global maximum
+`collected_at`, so it returned whichever subject happened to be written
+last. The reference account has 28 crates and the download total read
+121 instead of 6,751.
+
+Each subject is collected at its own instant, so the correct query takes
+the newest reading per subject and sums those. A re-snapshotted subject
+contributes once, at its newest value.
+
+### D39. Package repository slugs are normalized at write time
+
+`packages.repo_slug` holds `owner/name`, computed when the row is
+written.
+
+Joining packages to repositories previously needed string surgery on the
+declared URL inside each query, which is both slow and wrong for the
+shapes registries emit: `git+` prefixes, `.git` suffixes, SSH form, and
+deep links into a subdirectory. Normalizing once keeps the parsing in
+one tested place and lets time-to-first-release join directly.

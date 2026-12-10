@@ -136,8 +136,13 @@ pub fn report_sections(report: &Report) -> Vec<SectionView> {
             let metrics: Vec<MetricView> = s
                 .metrics
                 .iter()
-                .filter(|m| m.is_comparable())
+                // A metric with a measured value but no valid comparison
+                // still belongs in its section, rendered as a standalone
+                // figure. Dropping it would tell the reader nothing was
+                // collected when something was.
+                .filter(|m| m.is_comparable() || m.has_standalone_value())
                 .map(|m| {
+                    let standalone = !m.is_comparable();
                     let b = m.baseline.value.unwrap_or(0.0);
                     let c = m.comparison.value.unwrap_or(0.0);
                     let peak = b.max(c).max(f64::MIN_POSITIVE);
@@ -146,11 +151,32 @@ pub fn report_sections(report: &Report) -> Vec<SectionView> {
                         title: m.title.clone(),
                         baseline: format_value(&m.baseline),
                         comparison: format_value(&m.comparison),
-                        change: m.change.clone(),
-                        change_css: change_css(&m.change).to_string(),
+                        // A standalone figure has no change to report,
+                        // and saying "n/a" would imply the measurement
+                        // failed rather than that comparison does not
+                        // apply.
+                        change: if standalone {
+                            "snapshot".to_string()
+                        } else {
+                            m.change.clone()
+                        },
+                        change_css: if standalone {
+                            "na".to_string()
+                        } else {
+                            change_css(&m.change).to_string()
+                        },
                         higher_is_worse: m.direction == Direction::HigherIsWorse,
-                        baseline_pct: ((b / peak) * 100.0).round() as u32,
-                        comparison_pct: ((c / peak) * 100.0).round() as u32,
+                        // No bars for a figure that is not a comparison.
+                        baseline_pct: if standalone {
+                            0
+                        } else {
+                            ((b / peak) * 100.0).round() as u32
+                        },
+                        comparison_pct: if standalone {
+                            0
+                        } else {
+                            ((c / peak) * 100.0).round() as u32
+                        },
                     }
                 })
                 .collect();
@@ -186,7 +212,7 @@ pub fn report_uncollected(report: &Report) -> Vec<UncollectedView> {
         .sections
         .iter()
         .flat_map(|s| s.metrics.iter())
-        .filter(|m| !m.is_comparable())
+        .filter(|m| !m.is_comparable() && !m.has_standalone_value())
         .map(|m| UncollectedView {
             title: m.title.clone(),
             reason: m

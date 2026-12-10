@@ -454,6 +454,53 @@ pub fn build_report(
          counted."
     ));
 
+    // ---- Quality and reliability ---------------------------------------
+    //
+    // Contextual signals, never a quality score. A yank is recorded
+    // because it is observable, not because it is evidence of bad
+    // software: yanking promptly is responsible maintenance.
+    builder = builder.metric(
+        "yanked_releases",
+        value_with(
+            store.yanked_versions_in(periods.baseline)? as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            store.yanked_versions_in(periods.comparison)? as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+
+    // ---- Engineering efficiency -----------------------------------------
+    //
+    // A proxy derived from timestamps, covering only projects that did
+    // reach a release. Everything still unreleased is invisible, which
+    // biases this toward projects that shipped quickly.
+    let ttfr = |p: Period| -> Result<MetricValue> {
+        Ok(match store.median_days_to_first_release(p)? {
+            Some(days) => value_with(days, p, reg_cov(p)),
+            // No project reached a first release in this period, so
+            // there is nothing to take a median of. Zero would claim
+            // same-day releases, which is a different statement.
+            None => MetricValue {
+                value: None,
+                coverage: Coverage::Unsupported {
+                    reason: "no project reached its first release in this period, so there \
+                             is no interval to take a median of"
+                        .into(),
+                },
+                period: p,
+            },
+        })
+    };
+    builder = builder.metric(
+        "median_days_to_first_release",
+        ttfr(periods.baseline)?,
+        ttfr(periods.comparison)?,
+    );
+
     // ---- Adoption: downloads are a snapshot, never a period metric -----
     let downloads = store.latest_cumulative(SourcePlatform::CratesIo, "downloads")?;
     let download_note = match downloads {
@@ -469,7 +516,17 @@ pub fn build_report(
         .metric(
             "package_downloads_snapshot",
             MetricValue::unsupported(periods.baseline, download_note.clone()),
-            MetricValue::unsupported(periods.comparison, download_note.clone()),
+            // The total is real and worth showing; the comparison is
+            // not. Carrying the value with Unsupported coverage renders
+            // it as a standalone figure rather than as a change, which
+            // is exactly what a lifetime total is.
+            MetricValue {
+                value: downloads.map(|(total, _)| total as f64),
+                coverage: Coverage::Unsupported {
+                    reason: download_note.clone(),
+                },
+                period: periods.comparison,
+            },
         )
         .limitation(download_note);
 

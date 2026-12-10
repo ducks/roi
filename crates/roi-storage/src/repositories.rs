@@ -120,6 +120,11 @@ impl Store {
     }
 
     /// Record a package and the repository it declares, if any.
+    ///
+    /// `repo_slug` is the declared repository normalized to `owner/name`,
+    /// computed once here so queries can join on it directly rather than
+    /// parsing URLs inline. A package declaring no repository, or one
+    /// that does not parse, stores null and simply does not join.
     pub fn put_package(
         &self,
         platform: SourcePlatform,
@@ -127,18 +132,25 @@ impl Store {
         declared_repository: Option<&str>,
         first_published_at: Option<DateTime<Utc>>,
     ) -> Result<()> {
+        let repo_slug = declared_repository
+            .and_then(normalize_repo_slug)
+            .map(|(owner, name)| format!("{owner}/{name}"));
+
         self.conn().execute(
             "INSERT INTO packages
-                 (platform, name, declared_repository, first_published_at, collected_at)
-             VALUES (?1,?2,?3,?4,?5)
+                 (platform, name, declared_repository, repo_slug,
+                  first_published_at, collected_at)
+             VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(platform, name) DO UPDATE SET
                  declared_repository = excluded.declared_repository,
+                 repo_slug = excluded.repo_slug,
                  first_published_at = excluded.first_published_at,
                  collected_at = excluded.collected_at",
             params![
                 platform.slug(),
                 name,
                 declared_repository,
+                repo_slug,
                 first_published_at.map(|d| d.to_rfc3339()),
                 Utc::now().to_rfc3339(),
             ],
@@ -309,6 +321,63 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Median days from a repository being created to its first
+    /// package publication, for projects first published in a period.
+    ///
+    /// A proxy for cadence, not for effort. It only covers projects that
+    /// did reach a release, so everything still unreleased is invisible,
+    /// which biases it toward projects that shipped quickly.
+    ///
+    /// Returns `None` when no project in the period can be measured,
+    /// which is distinct from a median of zero.
+    pub fn median_days_to_first_release(&self, period: Period) -> Result<Option<f64>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT CAST(julianday(p.first_published_at) - julianday(r.created_at) AS REAL)
+             FROM packages p
+             JOIN repositories r
+               ON r.name_with_owner = p.repo_slug
+             WHERE p.first_published_at IS NOT NULL
+               AND r.created_at IS NOT NULL
+               AND p.first_published_at >= ?1
+               AND p.first_published_at < ?2
+               AND julianday(p.first_published_at) >= julianday(r.created_at)",
+        )?;
+        let rows = stmt.query_map(
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get::<_, f64>(0),
+        )?;
+
+        let mut days: Vec<f64> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        if days.is_empty() {
+            return Ok(None);
+        }
+        days.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mid = days.len() / 2;
+        Ok(Some(if days.len().is_multiple_of(2) {
+            (days[mid - 1] + days[mid]) / 2.0
+        } else {
+            days[mid]
+        }))
+    }
+
+    /// Package versions published in a period that are currently yanked.
+    ///
+    /// Yank status is read at collection time, not at publication, so a
+    /// version yanked after collection still reads as live. Yanking
+    /// promptly is responsible maintenance, so a rise here is not
+    /// straightforwardly bad.
+    pub fn yanked_versions_in(&self, period: Period) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM events
+             WHERE kind IN ('package_version_published', 'package_first_published')
+               AND occurred_at >= ?1 AND occurred_at < ?2
+               AND payload_json LIKE '%\"yanked\":true%'",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect
@@ -335,6 +404,35 @@ impl Store {
         )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
+}
+
+/// Extract `owner/name` from a declared repository URL.
+///
+/// Mirrors the adapter-side normalizer so the two cannot drift. Handles
+/// the shapes registries actually emit: `git+` prefixes, `.git`
+/// suffixes, SSH form, and deep links into a subdirectory.
+fn normalize_repo_slug(raw: &str) -> Option<(String, String)> {
+    let s = raw.trim();
+    let s = s.strip_prefix("git+").unwrap_or(s);
+
+    let rest = if let Some(after) = s.strip_prefix("git@") {
+        after.split_once(':').map(|(_host, path)| path)?
+    } else {
+        s.split_once("://")
+            .map(|(_, r)| r)
+            .unwrap_or(s)
+            .split_once('/')
+            .map(|(_host, path)| path)?
+    };
+
+    let mut parts = rest.split('/').filter(|p| !p.is_empty());
+    let owner = parts.next()?.to_string();
+    let name = parts.next()?.trim_end_matches(".git").to_string();
+
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    Some((owner, name))
 }
 
 #[cfg(test)]
@@ -752,6 +850,134 @@ mod tests {
             .unwrap();
         assert_eq!(own, 1);
         assert_eq!(external, 2);
+    }
+
+    #[test]
+    fn time_to_first_release_is_measured_from_repository_creation() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .put_repository(&repo("ducks/fast", Some(at(2026, 1, 1)), false))
+            .unwrap();
+        store
+            .put_repository(&repo("ducks/slow", Some(at(2026, 1, 1)), false))
+            .unwrap();
+
+        // Ten days and thirty days: median of two is their mean.
+        store
+            .put_package(
+                SourcePlatform::CratesIo,
+                "fast",
+                Some("https://github.com/ducks/fast"),
+                Some(at(2026, 1, 11)),
+            )
+            .unwrap();
+        store
+            .put_package(
+                SourcePlatform::CratesIo,
+                "slow",
+                Some("https://github.com/ducks/slow"),
+                Some(at(2026, 1, 31)),
+            )
+            .unwrap();
+
+        let median = store
+            .median_days_to_first_release(Period::calendar_year(2026))
+            .unwrap()
+            .unwrap();
+        assert!((median - 20.0).abs() < 0.01, "got {median}");
+    }
+
+    #[test]
+    fn no_measurable_project_yields_none_rather_than_zero() {
+        // A median of zero would claim same-day releases. None says
+        // there was nothing to measure, which is a different fact.
+        let store = Store::open_in_memory().unwrap();
+        assert_eq!(
+            store
+                .median_days_to_first_release(Period::calendar_year(2026))
+                .unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn a_package_declaring_no_repository_cannot_be_timed() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .put_package(
+                SourcePlatform::CratesIo,
+                "orphan",
+                None,
+                Some(at(2026, 6, 1)),
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .median_days_to_first_release(Period::calendar_year(2026))
+                .unwrap(),
+            None,
+            "four crates in the reference account declare no repository"
+        );
+    }
+
+    #[test]
+    fn a_repository_url_is_normalized_once_at_write_time() {
+        let store = Store::open_in_memory().unwrap();
+        for (url, expected) in [
+            ("https://github.com/ducks/a.git", "ducks/a"),
+            ("git+https://github.com/ducks/b.git", "ducks/b"),
+            ("git@github.com:ducks/c.git", "ducks/c"),
+            ("https://github.com/ducks/d/tree/main/sub", "ducks/d"),
+        ] {
+            store
+                .put_package(SourcePlatform::CratesIo, expected, Some(url), None)
+                .unwrap();
+            let slug: Option<String> = store
+                .conn()
+                .query_row(
+                    "SELECT repo_slug FROM packages WHERE name = ?1",
+                    params![expected],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(slug.as_deref(), Some(expected), "url {url}");
+        }
+    }
+
+    #[test]
+    fn a_yanked_version_is_counted_and_a_live_one_is_not() {
+        let mut store = Store::open_in_memory().unwrap();
+        use roi_core::{Confidence, Event, EventKind, EventPayload};
+
+        let mk = |name: &str, yanked: bool| Event {
+            id: format!("v-{name}"),
+            schema_version: 1,
+            kind: EventKind::PackageVersionPublished,
+            occurred_at: at(2026, 5, 1),
+            platform: SourcePlatform::CratesIo,
+            source_id: name.to_string(),
+            actor: None,
+            project: None,
+            payload: EventPayload::PackageVersion {
+                package: name.to_string(),
+                version: "1.0.0".into(),
+                is_prerelease: false,
+                yanked,
+                published_by: None,
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![],
+        };
+        store
+            .put_events(&[mk("good", false), mk("bad", true)])
+            .unwrap();
+
+        assert_eq!(
+            store
+                .yanked_versions_in(Period::calendar_year(2026))
+                .unwrap(),
+            1
+        );
     }
 
     #[test]

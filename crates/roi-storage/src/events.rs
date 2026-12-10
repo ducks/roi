@@ -318,10 +318,22 @@ impl Store {
         let row = self
             .conn()
             .query_row(
-                "SELECT SUM(value), MAX(collected_at) FROM cumulative_snapshots
-                 WHERE platform = ?1 AND metric = ?2
-                   AND collected_at = (SELECT MAX(collected_at) FROM cumulative_snapshots
-                                       WHERE platform = ?1 AND metric = ?2)",
+                // Each subject is collected at its own instant, so
+                // filtering on one global maximum would return only
+                // whichever was written last. Take the latest reading
+                // per subject and sum those.
+                "SELECT SUM(latest.value), MAX(latest.collected_at)
+                 FROM (
+                     SELECT subject, value, collected_at
+                     FROM cumulative_snapshots c
+                     WHERE platform = ?1 AND metric = ?2
+                       AND collected_at = (
+                           SELECT MAX(collected_at) FROM cumulative_snapshots
+                           WHERE platform = c.platform
+                             AND metric = c.metric
+                             AND subject = c.subject
+                       )
+                 ) AS latest",
                 params![platform.slug(), metric],
                 |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?)),
             )
@@ -561,6 +573,60 @@ mod tests {
         assert_eq!(loaded[0].weight(), 42);
         assert_eq!(loaded[0].attribution, Confidence::Verified);
         assert_eq!(loaded[0].evidence.len(), 1);
+    }
+
+    #[test]
+    fn the_latest_reading_per_subject_is_summed() {
+        // Each package is collected at its own instant, so a single
+        // global maximum would return only the last one written. The
+        // reference account has 28 crates and briefly reported the
+        // total of one.
+        let store = Store::open_in_memory().unwrap();
+        for (i, name) in ["a", "b", "c"].iter().enumerate() {
+            store
+                .put_cumulative_snapshot(
+                    SourcePlatform::CratesIo,
+                    name,
+                    "downloads",
+                    100,
+                    at(2026, 12, 1) + chrono::Duration::seconds(i as i64),
+                )
+                .unwrap();
+        }
+        let (total, _) = store
+            .latest_cumulative(SourcePlatform::CratesIo, "downloads")
+            .unwrap()
+            .unwrap();
+        assert_eq!(total, 300, "every subject contributes its latest reading");
+    }
+
+    #[test]
+    fn a_resnapshotted_subject_is_counted_once_at_its_newest_value() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .put_cumulative_snapshot(
+                SourcePlatform::CratesIo,
+                "a",
+                "downloads",
+                100,
+                at(2026, 1, 1),
+            )
+            .unwrap();
+        store
+            .put_cumulative_snapshot(
+                SourcePlatform::CratesIo,
+                "a",
+                "downloads",
+                250,
+                at(2026, 6, 1),
+            )
+            .unwrap();
+
+        let (total, _) = store
+            .latest_cumulative(SourcePlatform::CratesIo, "downloads")
+            .unwrap()
+            .unwrap();
+        assert_eq!(total, 250, "the older reading must not be added again");
     }
 
     #[test]

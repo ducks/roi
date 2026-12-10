@@ -97,7 +97,11 @@ pub fn to_markdown(report: &Report) -> String {
     for section in &report.sections {
         // A section where nothing was collected adds noise, so it is
         // summarised rather than printed as a wall of "unsupported".
-        let comparable: Vec<_> = section.comparable_metrics().collect();
+        let comparable: Vec<_> = section
+            .metrics
+            .iter()
+            .filter(|m| m.is_comparable() || m.has_standalone_value())
+            .collect();
         out.push_str(&format!("## {}\n\n", section.title));
         out.push_str(&format!("_{}_\n\n", section.caveat));
 
@@ -117,14 +121,22 @@ pub fn to_markdown(report: &Report) -> String {
                 Direction::HigherIsWorse => " ⚠",
                 _ => "",
             };
+            // A measured figure that cannot be compared across periods
+            // is a snapshot, not a failed measurement. "n/a" would say
+            // the wrong thing.
+            let (change, normalized) = if m.is_comparable() {
+                (m.change.clone(), m.normalized_change.clone())
+            } else {
+                ("snapshot".to_string(), String::new())
+            };
             out.push_str(&format!(
                 "| {}{} | {} | {} | {} | {} | {} |\n",
                 m.title,
                 marker,
                 format_value(&m.baseline),
                 format_value(&m.comparison),
-                m.change,
-                m.normalized_change,
+                change,
+                normalized,
                 m.coverage.label()
             ));
         }
@@ -157,7 +169,7 @@ pub fn to_markdown(report: &Report) -> String {
         .sections
         .iter()
         .flat_map(|s| s.metrics.iter())
-        .filter(|m| !m.is_comparable())
+        .filter(|m| !m.is_comparable() && !m.has_standalone_value())
         .collect();
     if !uncollected.is_empty() {
         out.push_str("## Metrics not available in this report\n\n");
@@ -208,7 +220,7 @@ pub fn to_summary_table(report: &Report) -> String {
     out.push_str(&format!("{}\n", "-".repeat(80)));
 
     for section in &report.sections {
-        let comparable: Vec<_> = section.comparable_metrics().collect();
+        let comparable: Vec<_> = section.reportable_metrics().collect();
         if comparable.is_empty() {
             continue;
         }
@@ -219,12 +231,19 @@ pub fn to_summary_table(report: &Report) -> String {
             } else {
                 ""
             };
+            // A measured figure that cannot be compared across periods
+            // is a snapshot, not a failed measurement.
+            let change = if m.is_comparable() {
+                m.change.as_str()
+            } else {
+                "snapshot"
+            };
             out.push_str(&format!(
                 "{:<42} {:>12} {:>12} {:>10}\n",
                 truncate(&format!("{}{}", m.title, flag), 42),
                 format_value(&m.baseline),
                 format_value(&m.comparison),
-                m.change
+                change
             ));
         }
     }

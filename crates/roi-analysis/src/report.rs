@@ -55,6 +55,24 @@ impl MetricRow {
     pub fn is_comparable(&self) -> bool {
         self.baseline.coverage.is_comparable() && self.comparison.coverage.is_comparable()
     }
+
+    /// Whether a value was measured, even if the two periods cannot be
+    /// compared.
+    ///
+    /// Lifetime download totals are the case this exists for. The number
+    /// is real and worth showing, but it describes the moment of
+    /// collection rather than either period, so comparing the two would
+    /// be meaningless. Without this distinction such a metric vanishes
+    /// from its section and the reader is told nothing was collected,
+    /// which is false.
+    pub fn has_standalone_value(&self) -> bool {
+        !self.is_comparable() && (self.baseline.value.is_some() || self.comparison.value.is_some())
+    }
+
+    /// A measured value that stands on its own, with no comparison.
+    pub fn standalone_value(&self) -> Option<f64> {
+        self.comparison.value.or(self.baseline.value)
+    }
 }
 
 /// One dimension's section of the report.
@@ -71,6 +89,14 @@ impl DimensionSection {
     /// Metrics in this section that produced a usable comparison.
     pub fn comparable_metrics(&self) -> impl Iterator<Item = &MetricRow> {
         self.metrics.iter().filter(|m| m.is_comparable())
+    }
+
+    /// Metrics worth showing: a usable comparison, or a measured value
+    /// that cannot be compared but is still real.
+    pub fn reportable_metrics(&self) -> impl Iterator<Item = &MetricRow> {
+        self.metrics
+            .iter()
+            .filter(|m| m.is_comparable() || m.has_standalone_value())
     }
 }
 

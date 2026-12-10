@@ -290,12 +290,19 @@ static METRICS: &[MetricDef] = &[
         id: "ecosystems_entered",
         title: "Package ecosystems entered",
         dimension: Dimension::EngineeringBreadth,
-        direction: Direction::HigherIsMore,
+        // Neutral rather than higher-is-more. Entering a registry is a
+        // one-time event per registry, so a developer who entered one
+        // last year and none this year has not regressed: there was
+        // simply nothing left to enter. Reading a fall here as a decline
+        // would be wrong.
+        direction: Direction::Neutral,
         definition: "Registries receiving a first-ever publication from this developer during the \
              period.",
         provenance: "Earliest publication per registry across all collected history.",
-        limitations: "Stronger evidence of breadth than language bytes, because publishing to a \
-             registry is a deliberate act with a dated record.",
+        limitations: "Stronger evidence of breadth than language bytes, because publishing to \
+             a registry is a deliberate act with a dated record. Each registry can only be \
+             entered once, so a fall between periods means there was nothing new left to \
+             enter rather than a loss of breadth.",
         implemented: true,
     },
     // ---- Maintenance and sustainability ---------------------------------

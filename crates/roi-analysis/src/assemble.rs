@@ -58,6 +58,7 @@ pub fn build_report(
     periods: PeriodPair,
     exclude_bots: bool,
     maintenance_threshold: u32,
+    language_threshold: f64,
 ) -> Result<Report> {
     let filter = if exclude_bots {
         ActorFilter::ExcludeBots
@@ -302,6 +303,62 @@ pub fn build_report(
             filter,
             gh_cov(periods.comparison),
         )?,
+    );
+
+    // ---- Engineering breadth -------------------------------------------
+    let ecosystems_b = store.ecosystems_entered_in(periods.baseline)?.len();
+    let ecosystems_c = store.ecosystems_entered_in(periods.comparison)?.len();
+
+    builder = builder.metric(
+        "ecosystems_entered",
+        value_with(
+            ecosystems_b as f64,
+            periods.baseline,
+            reg_cov(periods.baseline),
+        ),
+        value_with(
+            ecosystems_c as f64,
+            periods.comparison,
+            reg_cov(periods.comparison),
+        ),
+    );
+
+    // Language counts are derived from byte shares as they are today,
+    // not from what was written during the period. The number is the
+    // best available signal and is reported, but its coverage says
+    // plainly that it is current-state data, so a reader cannot mistake
+    // it for historical evidence.
+    let langs_b = store.languages_used_in(periods.baseline, language_threshold)?;
+    let langs_c = store.languages_used_in(periods.comparison, language_threshold)?;
+
+    let language_caveat = |n: usize| -> Coverage {
+        if n == 0 {
+            Coverage::ObservedZero
+        } else {
+            Coverage::Partial {
+                note: format!(
+                    "counts languages above {:.0}% of repository bytes as measured today, \
+                     across repositories worked on in this period. GitHub reports current \
+                     bytes, not what was written during the period, so this is current-state \
+                     evidence rather than historical",
+                    language_threshold * 100.0
+                ),
+            }
+        }
+    };
+
+    builder = builder.metric(
+        "languages_used",
+        value_with(
+            langs_b.len() as f64,
+            periods.baseline,
+            language_caveat(langs_b.len()),
+        ),
+        value_with(
+            langs_c.len() as f64,
+            periods.comparison,
+            language_caveat(langs_c.len()),
+        ),
     );
 
     // ---- Maintenance and breadth, from per-repository attribution ------
@@ -682,6 +739,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             false,
             3,
+            0.05,
         )
         .unwrap();
 
@@ -704,6 +762,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             false,
             3,
+            0.05,
         )
         .unwrap();
 
@@ -724,6 +783,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             false,
             3,
+            0.05,
         )
         .unwrap();
 
@@ -753,6 +813,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             false,
             3,
+            0.05,
         )
         .unwrap();
 
@@ -772,6 +833,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             false,
             3,
+            0.05,
         )
         .unwrap();
 
@@ -792,6 +854,7 @@ mod tests {
             PeriodPair::calendar_years(2025, 2026),
             true,
             3,
+            0.05,
         )
         .unwrap();
         assert!(
@@ -818,8 +881,8 @@ mod tests {
             .unwrap();
 
         let pair = PeriodPair::calendar_years(2025, 2026);
-        let all = build_report(&store, "github:ducks", "ducks", pair, false, 3).unwrap();
-        let no_bots = build_report(&store, "github:ducks", "ducks", pair, true, 3).unwrap();
+        let all = build_report(&store, "github:ducks", "ducks", pair, false, 3, 0.05).unwrap();
+        let no_bots = build_report(&store, "github:ducks", "ducks", pair, true, 3, 0.05).unwrap();
 
         assert_eq!(
             all.metric("commits_authored").unwrap().comparison.value,

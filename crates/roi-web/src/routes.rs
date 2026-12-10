@@ -415,6 +415,7 @@ fn load_report(
         periods,
         false,
         state.config.maintenance_commit_threshold,
+        state.config.language_byte_threshold,
     ) {
         Ok(report) => {
             // A report with nothing comparable means no collection has

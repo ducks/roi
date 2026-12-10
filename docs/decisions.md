@@ -491,3 +491,27 @@ count queries are close to free.
 A single day that still exceeds the limit cannot be split further, and
 is reported as truncated. That requires more than 1,000 pull requests in
 one day.
+
+### D35. A dimension with no metrics reads worse than no dimension
+
+Engineering breadth rendered its caveat about language detection
+followed by "no metrics in this dimension were collected in this run".
+Both breadth metrics were declared in the catalog but never wired into
+report assembly, so a reader got a warning about a number that was not
+there.
+
+The data was already collected. 522 language rows across 147
+repositories, and registry first-publication dates on every package.
+Only the assembly step was missing.
+
+`ecosystems_entered` was also changed from higher-is-more to neutral. A
+registry can only be entered once, so a developer who entered one last
+year and none this year has not regressed, and rendering that as a
+decline would be wrong. The limitation text says so, and the drill-down
+shows it.
+
+`languages_used` keeps a `Partial` coverage state whenever it is
+non-zero, naming the byte threshold and stating that GitHub reports
+current bytes rather than what was written during the period. The number
+is the best signal available and is worth showing, but it must never be
+mistaken for historical evidence.

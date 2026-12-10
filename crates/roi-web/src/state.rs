@@ -33,6 +33,10 @@ pub struct WebConfig {
     /// actively maintained. Mirrors the CLI so both produce identical
     /// reports.
     pub maintenance_commit_threshold: u32,
+    /// Minimum share of repository bytes for a language to count as
+    /// used, so a generated config file is not read as adopting one.
+    /// Mirrors the CLI so both produce identical reports.
+    pub language_byte_threshold: f64,
 }
 
 impl Default for WebConfig {
@@ -51,6 +55,7 @@ impl Default for WebConfig {
             max_queue_depth: 50,
             contact_email: "".into(),
             maintenance_commit_threshold: 3,
+            language_byte_threshold: 0.05,
         }
     }
 }

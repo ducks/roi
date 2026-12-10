@@ -247,6 +247,7 @@ async fn main() -> Result<()> {
                     periods,
                     false,
                     config.maintenance_commit_threshold,
+                    config.language_byte_threshold,
                 )
                 .and_then(|report| {
                     roi_analysis::assemble::record_research_eligibility(
@@ -308,6 +309,7 @@ async fn main() -> Result<()> {
                 periods,
                 exclude_bots,
                 config.maintenance_commit_threshold,
+                config.language_byte_threshold,
             )?;
 
             let rendered = match format {

@@ -130,6 +130,7 @@ async fn execute(
                         periods,
                         false,
                         state.config.maintenance_commit_threshold,
+                        state.config.language_byte_threshold,
                     )
                     .and_then(|report| {
                         roi_analysis::assemble::record_research_eligibility(&store, id, &report)

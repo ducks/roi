@@ -222,6 +222,74 @@ impl Store {
         Ok((own, external))
     }
 
+    /// Registries that received a first-ever publication during a
+    /// period.
+    ///
+    /// The strongest breadth signal available. Publishing to a registry
+    /// is a dated, deliberate, externally verifiable act, unlike a
+    /// language byte count which only describes a repository today.
+    ///
+    /// "First-ever" means the developer had never published to that
+    /// registry before the period began, so re-publishing to a familiar
+    /// registry does not count as entering it.
+    pub fn ecosystems_entered_in(&self, period: Period) -> Result<Vec<String>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT platform, MIN(first_published_at) AS entered
+             FROM packages
+             WHERE first_published_at IS NOT NULL
+             GROUP BY platform
+             HAVING entered >= ?1 AND entered < ?2
+             ORDER BY platform",
+        )?;
+        let rows = stmt.query_map(
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get::<_, String>(0),
+        )?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Languages above a byte-share threshold, across repositories the
+    /// developer committed to during a period.
+    ///
+    /// Weak evidence, and labelled as such wherever it appears. GitHub
+    /// reports bytes as they are today, so a repository rewritten from
+    /// one language to another reports both regardless of when either
+    /// was written. The share threshold exists so a generated config
+    /// file is not read as adopting a language.
+    pub fn languages_used_in(&self, period: Period, min_share: f64) -> Result<Vec<String>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT l.language, SUM(l.bytes) AS total
+             FROM repository_languages l
+             JOIN repositories r ON r.id = l.repository_id
+             WHERE r.is_fork = 0
+               AND EXISTS (
+                   SELECT 1 FROM events e
+                   WHERE e.kind = 'repository_commits_attributed'
+                     AND e.source_id = r.name_with_owner
+                     AND e.weight > 0
+                     AND e.occurred_at >= ?1 AND e.occurred_at < ?2
+               )
+             GROUP BY l.language
+             ORDER BY total DESC",
+        )?;
+        let rows = stmt.query_map(
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
+        )?;
+
+        let counted: Vec<(String, i64)> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        let total: i64 = counted.iter().map(|(_, b)| *b).sum();
+        if total == 0 {
+            return Ok(Vec::new());
+        }
+
+        Ok(counted
+            .into_iter()
+            .filter(|(_, bytes)| (*bytes as f64 / total as f64) >= min_share)
+            .map(|(lang, _)| lang)
+            .collect())
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect
@@ -339,6 +407,116 @@ mod tests {
             .repositories_existing_before(Period::calendar_year(2026))
             .unwrap();
         assert_eq!(existing, vec!["ducks/old".to_string()]);
+    }
+
+    #[test]
+    fn entering_a_registry_counts_only_the_first_time() {
+        let store = Store::open_in_memory().unwrap();
+        // crates.io entered in 2025, then used again in 2026.
+        store
+            .put_package(
+                SourcePlatform::CratesIo,
+                "jobl",
+                None,
+                Some(at(2025, 12, 14)),
+            )
+            .unwrap();
+        store
+            .put_package(
+                SourcePlatform::CratesIo,
+                "pg-bus",
+                None,
+                Some(at(2026, 10, 5)),
+            )
+            .unwrap();
+        // RubyGems entered in 2026.
+        store
+            .put_package(
+                SourcePlatform::RubyGems,
+                "yaml-janitor",
+                None,
+                Some(at(2026, 3, 1)),
+            )
+            .unwrap();
+
+        let in_2025 = store
+            .ecosystems_entered_in(Period::calendar_year(2025))
+            .unwrap();
+        assert_eq!(in_2025, vec!["crates.io".to_string()]);
+
+        let in_2026 = store
+            .ecosystems_entered_in(Period::calendar_year(2026))
+            .unwrap();
+        assert_eq!(
+            in_2026,
+            vec!["rubygems".to_string()],
+            "publishing again to a familiar registry is not entering it"
+        );
+    }
+
+    #[test]
+    fn a_marginal_language_is_below_the_threshold() {
+        let store = Store::open_in_memory().unwrap();
+        let id = store
+            .put_repository(&repo("ducks/thing", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        store.put_repository_language(id, "Rust", 100_000).unwrap();
+        // A generated config file, well under any sane threshold.
+        store
+            .put_repository_language(id, "Dockerfile", 300)
+            .unwrap();
+
+        let mut store = store;
+        store
+            .put_events(&[repo_commit_event("ducks/thing", at(2026, 5, 1), 10, false)])
+            .unwrap();
+
+        let langs = store
+            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .unwrap();
+        assert_eq!(langs, vec!["Rust".to_string()]);
+    }
+
+    #[test]
+    fn languages_come_only_from_repositories_worked_on_in_the_period() {
+        let store = Store::open_in_memory().unwrap();
+        let worked = store
+            .put_repository(&repo("ducks/active", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        let idle = store
+            .put_repository(&repo("ducks/idle", Some(at(2024, 1, 1)), false))
+            .unwrap();
+        store
+            .put_repository_language(worked, "Rust", 50_000)
+            .unwrap();
+        store
+            .put_repository_language(idle, "Haskell", 50_000)
+            .unwrap();
+
+        let mut store = store;
+        store
+            .put_events(&[repo_commit_event("ducks/active", at(2026, 5, 1), 10, false)])
+            .unwrap();
+
+        let langs = store
+            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .unwrap();
+        assert_eq!(
+            langs,
+            vec!["Rust".to_string()],
+            "a repository untouched in the period says nothing about it"
+        );
+    }
+
+    #[test]
+    fn no_activity_yields_no_languages_rather_than_dividing_by_zero() {
+        let store = Store::open_in_memory().unwrap();
+        assert!(
+            store
+                .languages_used_in(Period::calendar_year(2026), 0.05)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

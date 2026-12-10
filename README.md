@@ -176,6 +176,8 @@ See `docs/deployment.md` for systemd, Caddy and backups, and
 - `docs/operating-costs.md` — measured API, time and storage costs, and
   what they mean at 10, 100, 1,000 and 10,000 developers.
 - `docs/deployment.md` — single-server deployment, backups, monitoring.
+- `docs/pond-deployment.md` — deploying to the author's NixOS VPS,
+  investigated against the live server and not yet applied.
 - `docs/privacy.md` — what is collected, the three participation states,
   consent, and removal.
 - `case-study/findings.md` — the first real case study, including the

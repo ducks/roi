@@ -1,33 +1,33 @@
 dimension,metric_id,metric_title,baseline_period,baseline_value,baseline_coverage,comparison_period,comparison_value,comparison_coverage,absolute_change,percent_change,ratio,direction,comparable
-Development activity,commits_authored,Commits authored,2025-01-01 to 2025-12-09,1364,complete,2026-01-01 to 2026-12-09,8552,partial,7188,526.9795,6.3x,higher_is_more,true
-Development activity,commits_authored_in_owned_repos,Commits authored in own repositories,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_more,false
-Development activity,repository_commits_total,Commits in own repositories by anyone,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Development activity,active_days,Active development days,2025-01-01 to 2025-12-09,131,complete,2026-01-01 to 2026-12-09,295,partial,164,125.1908,2.3x,higher_is_more,true
-Development activity,commits_per_active_day,Commits per active day,2025-01-01 to 2025-12-09,10.4122,complete,2026-01-01 to 2026-12-09,28.9898,partial,18.5776,178.4214,2.8x,neutral,true
-Development activity,pull_requests_opened,Pull requests opened,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_more,false
-Development activity,pull_requests_reviewed,Pull requests reviewed,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_more,false
-Development activity,issues_opened,Issues opened,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Development activity,repositories_created,Repositories created,2025-01-01 to 2025-12-09,26,complete,2026-01-01 to 2026-12-09,98,partial,72,276.9231,3.8x,neutral,true
-Development activity,external_contributions,Repositories contributed to but not owned,2025-01-01 to 2025-12-09,0,observed zero,2026-01-01 to 2026-12-09,0,partial,0,,no activity,higher_is_more,true
-Delivery and distribution,unique_logical_releases,Unique logical releases,2025-01-01 to 2025-12-09,18,partial,2026-01-01 to 2026-12-09,528,partial,510,2833.3333,29.3x,higher_is_more,true
-Delivery and distribution,distribution_events,Distribution events,2025-01-01 to 2025-12-09,18,partial,2026-01-01 to 2026-12-09,529,partial,511,2838.8889,29.4x,neutral,true
-Delivery and distribution,package_versions_published,Package versions published,2025-01-01 to 2025-12-09,0,partial,2026-01-01 to 2026-12-09,193,partial,193,,new (+193),higher_is_more,true
-Delivery and distribution,packages_first_published,Packages first published,2025-01-01 to 2025-12-09,0,partial,2026-01-01 to 2026-12-09,23,partial,23,,new (+23),higher_is_more,true
-Delivery and distribution,github_releases,GitHub releases published,2025-01-01 to 2025-12-09,18,complete,2026-01-01 to 2026-12-09,313,partial,295,1638.8889,17.4x,neutral,true
-Delivery and distribution,projects_reaching_first_release,New projects reaching a first release,2025-01-01 to 2025-12-09,0,partial,2026-01-01 to 2026-12-09,23,partial,23,,new (+23),higher_is_more,true
-Delivery and distribution,new_project_distribution_rate,Share of new projects reaching distribution,2025-01-01 to 2025-12-09,0,observed zero,2026-01-01 to 2026-12-09,23.4694,partial,23.4694,,new (+23),neutral,true
-Delivery and distribution,distribution_channels_used,Distribution channels used,2025-01-01 to 2025-12-09,1,partial,2026-01-01 to 2026-12-09,2,partial,1,100,2.0x,neutral,true
-Engineering breadth,languages_used,Programming languages used,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Engineering breadth,ecosystems_entered,Package ecosystems entered,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_more,false
-Maintenance and sustainability,older_projects_maintained,Pre-existing projects receiving meaningful updates,2025-01-01 to 2025-12-09,2,complete,2026-01-01 to 2026-12-09,22,partial,20,1000,11.0x,higher_is_more,true
-Maintenance and sustainability,new_to_maintained_ratio,New projects per maintained project,2025-01-01 to 2025-12-09,13,complete,2026-01-01 to 2026-12-09,4.4545,partial,-8.5455,-65.7343,0.3x,neutral,true
-Maintenance and sustainability,projects_archived,Projects archived,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Maintenance and sustainability,median_issue_resolution_days,Median issue resolution time,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_worse,false
-Maintenance and sustainability,backlog_growth,Open issue backlog change,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_worse,false
-Quality and reliability signals,issues_reopened,Issues reopened,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_worse,false
-Quality and reliability signals,yanked_releases,Yanked or withdrawn releases,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_worse,false
-Quality and reliability signals,ci_success_rate,CI success rate,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Adoption and external impact,package_downloads_snapshot,"Package downloads (lifetime, at collection time)",2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Adoption and external impact,stars_gained,Stars gained during the period,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
-Adoption and external impact,external_contributors,External contributors received,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,higher_is_more,false
-Engineering efficiency,median_days_to_first_release,Median days from repository creation to first release,2025-01-01 to 2025-12-09,,unsupported,2026-01-01 to 2026-12-09,,unsupported,,,n/a,neutral,false
+Development activity,commits_authored,Commits authored,2025-01-01 to 2025-12-10,1364,complete,2026-01-01 to 2026-12-10,8561,partial,7197,527.6393,6.3x,higher_is_more,true
+Development activity,commits_authored_in_owned_repos,Commits authored in own repositories,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_more,false
+Development activity,repository_commits_total,Commits in own repositories by anyone,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Development activity,active_days,Active development days,2025-01-01 to 2025-12-10,131,complete,2026-01-01 to 2026-12-10,296,partial,165,125.9542,2.3x,higher_is_more,true
+Development activity,commits_per_active_day,Commits per active day,2025-01-01 to 2025-12-10,10.4122,complete,2026-01-01 to 2026-12-10,28.9223,partial,18.5101,177.7728,2.8x,neutral,true
+Development activity,pull_requests_opened,Pull requests opened,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_more,false
+Development activity,pull_requests_reviewed,Pull requests reviewed,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_more,false
+Development activity,issues_opened,Issues opened,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Development activity,repositories_created,Repositories created,2025-01-01 to 2025-12-10,26,complete,2026-01-01 to 2026-12-10,98,partial,72,276.9231,3.8x,neutral,true
+Development activity,external_contributions,Repositories contributed to but not owned,2025-01-01 to 2025-12-10,6,complete,2026-01-01 to 2026-12-10,7,partial,1,16.6667,1.2x,higher_is_more,true
+Delivery and distribution,unique_logical_releases,Unique logical releases,2025-01-01 to 2025-12-10,21,partial,2026-01-01 to 2026-12-10,535,partial,514,2447.6190,25.5x,higher_is_more,true
+Delivery and distribution,distribution_events,Distribution events,2025-01-01 to 2025-12-10,21,partial,2026-01-01 to 2026-12-10,536,partial,515,2452.3810,25.5x,neutral,true
+Delivery and distribution,package_versions_published,Package versions published,2025-01-01 to 2025-12-10,2,partial,2026-01-01 to 2026-12-10,199,partial,197,9850,99.5x,higher_is_more,true
+Delivery and distribution,packages_first_published,Packages first published,2025-01-01 to 2025-12-10,1,partial,2026-01-01 to 2026-12-10,23,partial,22,2200,23.0x,higher_is_more,true
+Delivery and distribution,github_releases,GitHub releases published,2025-01-01 to 2025-12-10,18,complete,2026-01-01 to 2026-12-10,314,partial,296,1644.4444,17.4x,neutral,true
+Delivery and distribution,projects_reaching_first_release,New projects reaching a first release,2025-01-01 to 2025-12-10,1,partial,2026-01-01 to 2026-12-10,23,partial,22,2200,23.0x,higher_is_more,true
+Delivery and distribution,new_project_distribution_rate,Share of new projects reaching distribution,2025-01-01 to 2025-12-10,3.8462,complete,2026-01-01 to 2026-12-10,23.4694,partial,19.6232,510.2041,6.1x,neutral,true
+Delivery and distribution,distribution_channels_used,Distribution channels used,2025-01-01 to 2025-12-10,1,partial,2026-01-01 to 2026-12-10,2,partial,1,100,2.0x,neutral,true
+Engineering breadth,languages_used,Programming languages used,2025-01-01 to 2025-12-10,15,partial,2026-01-01 to 2026-12-10,15,partial,0,0,1.0x,neutral,true
+Engineering breadth,ecosystems_entered,Package ecosystems entered,2025-01-01 to 2025-12-10,1,partial,2026-01-01 to 2026-12-10,0,partial,-1,-100,0.0x,neutral,true
+Maintenance and sustainability,older_projects_maintained,Pre-existing projects receiving meaningful updates,2025-01-01 to 2025-12-10,2,complete,2026-01-01 to 2026-12-10,22,partial,20,1000,11.0x,higher_is_more,true
+Maintenance and sustainability,new_to_maintained_ratio,New projects per maintained project,2025-01-01 to 2025-12-10,13,complete,2026-01-01 to 2026-12-10,4.4545,partial,-8.5455,-65.7343,0.3x,neutral,true
+Maintenance and sustainability,projects_archived,Projects archived,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Maintenance and sustainability,median_issue_resolution_days,Median issue resolution time,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_worse,false
+Maintenance and sustainability,backlog_growth,Open issue backlog change,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_worse,false
+Quality and reliability signals,issues_reopened,Issues reopened,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_worse,false
+Quality and reliability signals,yanked_releases,Yanked or withdrawn releases,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_worse,false
+Quality and reliability signals,ci_success_rate,CI success rate,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Adoption and external impact,package_downloads_snapshot,"Package downloads (lifetime, at collection time)",2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Adoption and external impact,stars_gained,Stars gained during the period,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false
+Adoption and external impact,external_contributors,External contributors received,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,higher_is_more,false
+Engineering efficiency,median_days_to_first_release,Median days from repository creation to first release,2025-01-01 to 2025-12-10,,unsupported,2026-01-01 to 2026-12-10,,unsupported,,,n/a,neutral,false

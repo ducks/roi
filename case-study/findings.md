@@ -139,10 +139,49 @@ repositories that predate 2026 still leaves more than half untouched. And no rep
 this account has ever been archived, so nothing has been deliberately
 closed out either.
 
-## Finding 5: the measurements disagree
+## Finding 5: output tripled, range did not move
+
+The breadth dimension is the one place where a metric came back
+genuinely flat, and it is flat in an unusually literal way.
+
+| | 2025 | 2026 |
+|---|---:|---:|
+| Repositories worked in | 41 | 128 |
+| Languages used | 15 | 15 |
+| Package ecosystems entered | 1 | 0 |
+
+Not 15 and a similar 15. The same fifteen: CSS, Go, HTML, JavaScript,
+Lua, Makefile, Nix, Nushell, Python, Ruby, Rust, SCSS, Shell, Svelte,
+TypeScript. Tripling the number of repositories worked in produced no
+language that was not already in use.
+
+The result is not an artifact of where the threshold sits. At a 1%
+share it is 18 against 19, at 5% and 10% it is identical, and at 25% it
+is 13 against 14. At most one language separates the years no matter
+where the line is drawn.
+
+The second breadth signal agrees, and it is the stronger one because
+publication dates are real timestamps rather than a snapshot of current
+bytes. Both package registries this developer uses were entered in
+2025, RubyGems on November 13 and crates.io on December 14. Neither was
+entered in 2026, because there was nothing left to enter.
+
+For contrast, the method does detect change when there is change: 2024
+returns a completely different set of three languages from a
+three-repository population.
+
+So the picture is a developer who built far more in 2026 while working
+in exactly the same technical range. Whether that reads as focus or as
+a ceiling, the data does not say. It is worth noting that the range was
+already wide: fifteen languages and two package ecosystems is not a
+narrow starting point, and there may simply have been little left to
+expand into.
+
+## Finding 6: the measurements disagree
 
 | View | Multiplier |
 |---|---:|
+| Languages used | 1.0x (unchanged) |
 | New projects per maintained project | 0.3x (improved) |
 | Active days | 2.3x |
 | Commits per active day | 2.8x |
@@ -214,11 +253,16 @@ confirmed and empty.
 projects, so discovery requires scanning repository manifests. Not yet
 implemented, and reported as unsupported rather than as zero.
 
-**Language breadth is unusable as historical evidence.** The current
-breakdown shows Nix in 84 repositories and Rust in 62, but these are byte
-counts as of today. They say nothing about which year that code was
-written. Ecosystem entry, derived from dated first publications, is the
-only breadth signal in this report with real temporal meaning.
+**Language breadth is weak as historical evidence.** Language counts
+come from byte shares as GitHub reports them today, so they cannot say
+when any of that code was written. The threshold is applied per
+repository rather than across total bytes, because a global share lets
+one large project dominate: Rust is 64% of this account's bytes, which
+would push Nix under 1% despite its appearing in 78 repositories.
+
+The metric is still only a snapshot. It is reported because it is the
+best available signal and because, in this case, it agrees with the
+dated ecosystem data. Ecosystem entry remains the stronger evidence.
 
 **Downloads cannot be a period metric.** Lifetime downloads across all 28
 crates stood at 6,750 when collected. crates.io exposes no historical
@@ -295,10 +339,14 @@ But the largest multiplier in the report is mostly a robot, the second
 largest comes from a zero baseline, and most new repositories never
 shipped anything. Downloads did not scale with releases.
 
-The one finding that went against expectation is maintenance: the ratio
-of projects created to pre-existing projects maintained improved
-threefold. Whatever changed in 2026, it was not simply abandoning more
-work faster.
+Two findings went against expectation. Maintenance improved: the ratio
+of projects created to pre-existing projects maintained fell threefold,
+so whatever changed in 2026, it was not simply abandoning more work
+faster. And breadth did not move at all: the same fifteen languages in
+both years, across three times as many repositories, with both package
+ecosystems entered in 2025 and none in 2026.
+
+More was built, in the same range, with better upkeep.
 
 Whether this developer became faster, more capable, more prolific, or
 simply busier is not settled by this data, and the honest summary is

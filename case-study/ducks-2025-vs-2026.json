@@ -2,17 +2,17 @@
   "developer": "ducks",
   "baseline": {
     "start": "2025-01-01T00:00:00Z",
-    "end": "2025-12-09T00:00:00Z"
+    "end": "2025-12-10T00:00:00Z"
   },
   "comparison": {
     "start": "2026-01-01T00:00:00Z",
-    "end": "2026-12-09T00:00:00Z"
+    "end": "2026-12-10T00:00:00Z"
   },
-  "baseline_label": "2025-01-01 to 2025-12-09",
-  "comparison_label": "2026-01-01 to 2026-12-09",
+  "baseline_label": "2025-01-01 to 2025-12-10",
+  "comparison_label": "2026-01-01 to 2026-12-10",
   "alignment": "year_to_date",
   "period_warning": null,
-  "generated_at": "2026-12-09T19:08:24.797078021Z",
+  "generated_at": "2026-12-10T16:05:01.788269516Z",
   "methodology_version": 1,
   "event_schema_version": 1,
   "sections": [
@@ -31,23 +31,23 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 8552.0,
+            "value": 8561.0,
             "coverage": {
               "state": "partial",
               "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "6.3x",
-          "absolute_change": 7188.0,
-          "percent_change": 526.9794721407625,
+          "absolute_change": 7197.0,
+          "percent_change": 527.6392961876833,
           "normalized_change": "6.3x",
           "direction": "higher_is_more",
           "coverage": {
@@ -69,7 +69,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -80,7 +80,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -107,7 +107,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -118,7 +118,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -144,23 +144,23 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 295.0,
+            "value": 296.0,
             "coverage": {
               "state": "partial",
               "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "2.3x",
-          "absolute_change": 164.0,
-          "percent_change": 125.19083969465647,
+          "absolute_change": 165.0,
+          "percent_change": 125.95419847328246,
           "normalized_change": "2.3x",
           "direction": "higher_is_more",
           "coverage": {
@@ -181,23 +181,23 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 28.989830508474576,
+            "value": 28.9222972972973,
             "coverage": {
               "state": "partial",
               "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "2.8x",
-          "absolute_change": 18.57761676801656,
-          "percent_change": 178.42139271335554,
+          "absolute_change": 18.510083556839284,
+          "percent_change": 177.7727966236031,
           "normalized_change": "2.8x",
           "direction": "neutral",
           "coverage": {
@@ -219,7 +219,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -230,7 +230,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -257,7 +257,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -268,7 +268,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -295,7 +295,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -306,7 +306,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -332,7 +332,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -343,7 +343,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "3.8x",
@@ -363,30 +363,30 @@
           "id": "external_contributions",
           "title": "Repositories contributed to but not owned",
           "baseline": {
-            "value": 0.0,
+            "value": 6.0,
             "coverage": {
-              "state": "observed_zero"
+              "state": "complete"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 0.0,
+            "value": 7.0,
             "coverage": {
               "state": "partial",
               "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "no activity",
-          "absolute_change": 0.0,
-          "percent_change": null,
-          "normalized_change": "no activity",
+          "change": "1.2x",
+          "absolute_change": 1.0,
+          "percent_change": 16.666666666666675,
+          "normalized_change": "1.2x",
           "direction": "higher_is_more",
           "coverage": {
             "state": "partial",
@@ -407,35 +407,35 @@
           "id": "unique_logical_releases",
           "title": "Unique logical releases",
           "baseline": {
-            "value": 18.0,
+            "value": 21.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 528.0,
+            "value": 535.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "29.3x",
-          "absolute_change": 510.0,
-          "percent_change": 2833.333333333333,
-          "normalized_change": "29.3x",
+          "change": "25.5x",
+          "absolute_change": 514.0,
+          "percent_change": 2447.6190476190473,
+          "normalized_change": "25.5x",
           "direction": "higher_is_more",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Distinct software releases after grouping publications of the same version of the same project across channels. One version published to GitHub Releases, crates.io and a container registry counts once.",
           "provenance": "Release and package-version events grouped by resolved project and normalized version string.",
@@ -445,35 +445,35 @@
           "id": "distribution_events",
           "title": "Distribution events",
           "baseline": {
-            "value": 18.0,
+            "value": 21.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 529.0,
+            "value": 536.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "29.4x",
-          "absolute_change": 511.0,
-          "percent_change": 2838.888888888889,
-          "normalized_change": "29.4x",
+          "change": "25.5x",
+          "absolute_change": 515.0,
+          "percent_change": 2452.3809523809527,
+          "normalized_change": "25.5x",
           "direction": "neutral",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Total publication events across all channels, before grouping into logical releases.",
           "provenance": "Count of distribution-kind events in the period.",
@@ -483,35 +483,35 @@
           "id": "package_versions_published",
           "title": "Package versions published",
           "baseline": {
-            "value": 0.0,
+            "value": 2.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 193.0,
+            "value": 199.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "new (+193)",
-          "absolute_change": 193.0,
-          "percent_change": null,
-          "normalized_change": "new (+193)",
+          "change": "99.5x",
+          "absolute_change": 197.0,
+          "percent_change": 9850.0,
+          "normalized_change": "99.5x",
           "direction": "higher_is_more",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Versions published to a package registry during the period.",
           "provenance": "crates.io per-crate version list with created_at and published_by; npm packument time map; PyPI release file upload timestamps.",
@@ -521,35 +521,35 @@
           "id": "packages_first_published",
           "title": "Packages first published",
           "baseline": {
-            "value": 0.0,
+            "value": 1.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
             "value": 23.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "new (+23)",
-          "absolute_change": 23.0,
-          "percent_change": null,
-          "normalized_change": "new (+23)",
+          "change": "23.0x",
+          "absolute_change": 22.0,
+          "percent_change": 2200.0,
+          "normalized_change": "23.0x",
           "direction": "higher_is_more",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Packages whose earliest known version was published during the period, meaning the project entered distribution for the first time.",
           "provenance": "Earliest version timestamp per package across registry adapters.",
@@ -565,23 +565,23 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": 313.0,
+            "value": 314.0,
             "coverage": {
               "state": "partial",
               "note": "per-repository commit breakdown is capped at 100 repositories and is saturated, so repository-level figures are a lower bound"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "17.4x",
-          "absolute_change": 295.0,
-          "percent_change": 1638.888888888889,
+          "absolute_change": 296.0,
+          "percent_change": 1644.4444444444443,
           "normalized_change": "17.4x",
           "direction": "neutral",
           "coverage": {
@@ -596,35 +596,35 @@
           "id": "projects_reaching_first_release",
           "title": "New projects reaching a first release",
           "baseline": {
-            "value": 0.0,
+            "value": 1.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
             "value": 23.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "new (+23)",
-          "absolute_change": 23.0,
-          "percent_change": null,
-          "normalized_change": "new (+23)",
+          "change": "23.0x",
+          "absolute_change": 22.0,
+          "percent_change": 2200.0,
+          "normalized_change": "23.0x",
           "direction": "higher_is_more",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Repositories created during the period that also produced at least one release or package publication.",
           "provenance": "Repository creation events joined to distribution events by project.",
@@ -634,13 +634,13 @@
           "id": "new_project_distribution_rate",
           "title": "Share of new projects reaching distribution",
           "baseline": {
-            "value": 0.0,
+            "value": 3.8461538461538463,
             "coverage": {
-              "state": "observed_zero"
+              "state": "complete"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -651,13 +651,13 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "new (+23)",
-          "absolute_change": 23.46938775510204,
-          "percent_change": null,
-          "normalized_change": "new (+23)",
+          "change": "6.1x",
+          "absolute_change": 19.623233908948194,
+          "percent_change": 510.2040816326531,
+          "normalized_change": "6.1x",
           "direction": "neutral",
           "coverage": {
             "state": "partial",
@@ -674,22 +674,22 @@
             "value": 1.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
             "value": 2.0,
             "coverage": {
               "state": "partial",
-              "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "2.0x",
@@ -699,7 +699,7 @@
           "direction": "neutral",
           "coverage": {
             "state": "partial",
-            "note": "covers crates.io only; not included: npm (unresolved attribution), pypi (unsupported)"
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Distinct registries and release channels receiving a publication in the period.",
           "provenance": "Distinct platforms across distribution events.",
@@ -716,35 +716,35 @@
           "id": "languages_used",
           "title": "Programming languages used",
           "baseline": {
-            "value": null,
+            "value": 15.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "counts a language once it exceeds 5% of a repository's bytes, in at least one repository worked on during this period. GitHub reports current bytes, not what was written during the period, so this is current-state evidence rather than historical"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": null,
+            "value": 15.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "counts a language once it exceeds 5% of a repository's bytes, in at least one repository worked on during this period. GitHub reports current bytes, not what was written during the period, so this is current-state evidence rather than historical"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "n/a",
-          "absolute_change": null,
-          "percent_change": null,
-          "normalized_change": "n/a",
+          "change": "1.0x",
+          "absolute_change": 0.0,
+          "percent_change": 0.0,
+          "normalized_change": "1.0x",
           "direction": "neutral",
           "coverage": {
-            "state": "unsupported",
-            "reason": "no data was collected for this metric in this run"
+            "state": "partial",
+            "note": "counts a language once it exceeds 5% of a repository's bytes, in at least one repository worked on during this period. GitHub reports current bytes, not what was written during the period, so this is current-state evidence rather than historical"
           },
           "definition": "Languages above a byte-share threshold in repositories the developer committed to during the period.",
           "provenance": "GraphQL repository.languages byte counts, as of collection time.",
@@ -754,39 +754,39 @@
           "id": "ecosystems_entered",
           "title": "Package ecosystems entered",
           "baseline": {
-            "value": null,
+            "value": 1.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
-            "value": null,
+            "value": 0.0,
             "coverage": {
-              "state": "unsupported",
-              "reason": "no data was collected for this metric in this run"
+              "state": "partial",
+              "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
-          "change": "n/a",
-          "absolute_change": null,
-          "percent_change": null,
-          "normalized_change": "n/a",
-          "direction": "higher_is_more",
+          "change": "0.0x",
+          "absolute_change": -1.0,
+          "percent_change": -100.0,
+          "normalized_change": "0.0x",
+          "direction": "neutral",
           "coverage": {
-            "state": "unsupported",
-            "reason": "no data was collected for this metric in this run"
+            "state": "partial",
+            "note": "covers crates.io, rubygems only; not included: npm (unresolved attribution), pypi (unsupported)"
           },
           "definition": "Registries receiving a first-ever publication from this developer during the period.",
           "provenance": "Earliest publication per registry across all collected history.",
-          "limitations": "Stronger evidence of breadth than language bytes, because publishing to a registry is a deliberate act with a dated record."
+          "limitations": "Stronger evidence of breadth than language bytes, because publishing to a registry is a deliberate act with a dated record. Each registry can only be entered once, so a fall between periods means there was nothing new left to enter rather than a loss of breadth."
         }
       ]
     },
@@ -805,7 +805,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -816,7 +816,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "11.0x",
@@ -842,7 +842,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -853,7 +853,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "0.3x",
@@ -880,7 +880,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -891,7 +891,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -918,7 +918,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -929,7 +929,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -956,7 +956,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -967,7 +967,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1001,7 +1001,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1012,7 +1012,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1039,7 +1039,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1050,7 +1050,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1077,7 +1077,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1088,7 +1088,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1118,22 +1118,22 @@
             "value": null,
             "coverage": {
               "state": "unsupported",
-              "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-09. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
+              "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-10. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
             "value": null,
             "coverage": {
               "state": "unsupported",
-              "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-09. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
+              "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-10. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1143,7 +1143,7 @@
           "direction": "neutral",
           "coverage": {
             "state": "unsupported",
-            "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-09. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
+            "reason": "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-10. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
           },
           "definition": "Lifetime download totals for the developer's packages, recorded as a dated snapshot.",
           "provenance": "crates.io per-version downloads; npm downloads endpoint.",
@@ -1160,7 +1160,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1171,7 +1171,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1198,7 +1198,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1209,7 +1209,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1243,7 +1243,7 @@
             },
             "period": {
               "start": "2025-01-01T00:00:00Z",
-              "end": "2025-12-09T00:00:00Z"
+              "end": "2025-12-10T00:00:00Z"
             }
           },
           "comparison": {
@@ -1254,7 +1254,7 @@
             },
             "period": {
               "start": "2026-01-01T00:00:00Z",
-              "end": "2026-12-09T00:00:00Z"
+              "end": "2026-12-10T00:00:00Z"
             }
           },
           "change": "n/a",
@@ -1314,6 +1314,15 @@
         "state": "unsupported",
         "reason": "PyPI exposes no maintainer-to-projects API; discovery requires repository manifest scanning, which is not enabled in this run"
       }
+    },
+    {
+      "platform": "rubygems",
+      "baseline": {
+        "state": "complete"
+      },
+      "comparison": {
+        "state": "complete"
+      }
     }
   ],
   "limitations": [
@@ -1322,7 +1331,8 @@
     "Confounding factors not visible in this data include employment changes, shifts between public and private work, pre-existing growth trends, changes in responsibilities, repository transfers, automated release pipelines, monorepo adoption, squash merging and changes in commit or release conventions.",
     "Any AI usage or inference spending shown is self-reported. ROI never infers AI use from activity levels, commit messages or coding style.",
     "Metrics are independent and may disagree with one another. There is deliberately no single productivity score.",
+    "Private repositories are excluded entirely. Their names, commit counts and contributions never enter this report, so a developer who works mainly in private will show less observable activity than they produced.",
     "0 of the developer's repositories are archived in total. ROI does not yet collect archive timestamps, so projects archived during a specific period cannot be counted.",
-    "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-09. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
+    "crates.io lifetime downloads across all collected crates stood at 121 when collected on 2026-12-10. crates.io exposes no historical per-period series, so this cannot be attributed to either reporting period."
   ]
 }

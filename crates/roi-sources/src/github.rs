@@ -1469,7 +1469,7 @@ mod tests {
         // The name must appear nowhere, including in evidence text.
         let rendered = format!("{events:?}");
         assert!(!rendered.contains("private-thing"));
-        assert!(!rendered.contains("employer"));
+        assert!(!rendered.contains("acme-internal"));
     }
 
     #[test]
@@ -1484,7 +1484,7 @@ mod tests {
     fn pull_request_search_excludes_private_repositories_and_counts_them() {
         let body = r#"{"data":{"search":{"issueCount":3,
             "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
-            {"repository":{"nameWithOwner":"discourse/discourse","isPrivate":false}},
+            {"repository":{"nameWithOwner":"example/public-thing","isPrivate":false}},
             {"repository":{"nameWithOwner":"acme-internal/platform","isPrivate":true}},
             {"repository":{"nameWithOwner":"acme-internal/tooling","isPrivate":true}}
         ]}}}"#;
@@ -1504,7 +1504,7 @@ mod tests {
             .map(|r| r.name_with_owner)
             .collect();
 
-        assert_eq!(public, vec!["discourse/discourse"]);
+        assert_eq!(public, vec!["example/public-thing"]);
         assert_eq!(private_count, 2, "private work is counted, never named");
     }
 
@@ -1581,13 +1581,13 @@ mod tests {
     #[test]
     fn pull_request_search_yields_repository_names() {
         // Shape captured from the live API. The real case this exists
-        // for: PRs to acme-internal repositories that never appear in
-        // the commit breakdown.
+        // for: pull requests to an organisation's repositories that
+        // never appear in the commit breakdown.
         let body = r#"{"data":{"search":{"issueCount":7,
             "pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[
             {"repository":{"nameWithOwner":"acme-internal/tooling"}},
             {"repository":{"nameWithOwner":"acme-internal/tooling"}},
-            {"repository":{"nameWithOwner":"discourse/discourse"}}
+            {"repository":{"nameWithOwner":"example/public-thing"}}
         ]}}}"#;
         let resp: GraphQlResponse<SearchData> = serde_json::from_str(body).unwrap();
         let search = resp.into_data().unwrap().search;
@@ -1598,7 +1598,7 @@ mod tests {
             .collect();
         repos.sort();
         repos.dedup();
-        assert_eq!(repos, vec!["acme-internal/tooling", "discourse/discourse"]);
+        assert_eq!(repos, vec!["acme-internal/tooling", "example/public-thing"]);
         assert!(search.issue_count <= 100, "not truncated at this size");
     }
 

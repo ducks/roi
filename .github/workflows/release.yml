@@ -1,0 +1,75 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  quality:
+    name: Test and lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # Tests are hermetic, so a tag can be cut without credentials and
+      # cannot be blocked by a third-party outage.
+      - run: cargo test --workspace
+
+  build:
+    name: Build Linux release
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-unknown-linux-gnu
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked --bin roi --target x86_64-unknown-linux-gnu
+      - name: Strip binary
+        run: strip target/x86_64-unknown-linux-gnu/release/roi
+
+      # Package as roi.tar.gz containing the bare binary at the archive
+      # root. pond-nix fetches this with fetchzip (stripRoot = false) and
+      # its scripts/update-service.sh derives the asset name from the
+      # repository name, so ducks/roi must produce exactly roi.tar.gz.
+      # Changing either breaks the deployment pin.
+      - name: Package release asset
+        run: |
+          cp target/x86_64-unknown-linux-gnu/release/roi roi
+          tar -czf roi.tar.gz roi
+
+      # Templates and static assets are compiled into the binary, so the
+      # archive is one file and the server needs no asset directory.
+      - name: Verify the archive holds only the binary
+        run: |
+          contents=$(tar -tzf roi.tar.gz)
+          test "$contents" = "roi" || {
+            echo "expected a single entry named roi, got:"; echo "$contents"; exit 1; }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: roi.tar.gz
+          path: roi.tar.gz
+
+  release:
+    name: Create GitHub release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: roi.tar.gz
+          generate_release_notes: true

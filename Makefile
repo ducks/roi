@@ -1,4 +1,21 @@
-.PHONY: help build release test lint fmt fmt-check clippy check clean run dev docker collect report case-study install-hooks
+.PHONY: help build release test lint fmt fmt-check clippy check clean run dev docker collect report case-study install-hooks version-bump
+
+# Version from today's date, incrementing for repeat releases in a day.
+# Format YYYYMMDD.0.X, matching the other services pond-nix pins.
+define get_next_version
+$(shell \
+	TODAY=$$(date +%Y%m%d); \
+	LATEST=$$(git tag -l "v$$TODAY.*" 2>/dev/null | sort -V | tail -1); \
+	if [ -z "$$LATEST" ]; then \
+		echo "$$TODAY.0.0"; \
+	else \
+		PATCH=$$(echo "$$LATEST" | sed 's/.*\.0\.\([0-9]*\)/\1/'); \
+		echo "$$TODAY.0.$$((PATCH + 1))"; \
+	fi \
+)
+endef
+
+VERSION := $(get_next_version)
 
 CARGO  ?= cargo
 BIN    := ./target/release/roi
@@ -21,11 +38,31 @@ help:
 	@echo ""
 	@echo "  make docker       build the container image"
 	@echo "  make install-hooks  pre-push hook running make lint"
+	@echo ""
+	@echo "Next release version will be: $(VERSION)"
 
 build:
 	$(CARGO) build --release
 
-release: build
+# Tag and push. CI builds the Linux binary and cuts the release, so this
+# only needs a clean tree, a passing lint and a pushed tag. Lint runs
+# first so a broken build is never tagged.
+release: lint
+	@echo "Releasing v$(VERSION)..."
+	@git diff --quiet || { echo "working tree dirty; commit first"; exit 1; }
+	@sed -i 's/^version = ".*"/version = "$(VERSION)"/' Cargo.toml
+	@$(CARGO) update -w --offline >/dev/null 2>&1 || true
+	@git add Cargo.toml Cargo.lock
+	@git commit -q -m "Release v$(VERSION)"
+	@git tag -a v$(VERSION) -m "Release v$(VERSION)"
+	@git push origin main
+	@git push origin v$(VERSION)
+	@echo ""
+	@echo "Tagged v$(VERSION). CI is building roi.tar.gz now."
+	@echo "Once it lands, pin it in pond-nix:"
+	@echo "  ./scripts/update-service.sh roi ducks/roi"
+
+build-only: build
 
 dev:
 	$(CARGO) build

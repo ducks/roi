@@ -432,7 +432,16 @@ as a second line of defence.
 
 Private contributions are counted and disclosed as a report limitation,
 so a developer who works mainly in private is explained rather than made
-to look inactive. 78 were excluded for the reference account.
+to look inactive. 306 were excluded for the reference account once
+search pagination was complete (D34).
+
+Three independent paths can introduce a repository name, and all three
+are filtered: the contribution breakdown and pull request search both
+request `isPrivate` and drop private results, and owned-repository
+discovery asks GitHub for `privacy: PUBLIC`. The loop that stores them
+skips any private record that arrives anyway, rather than erroring,
+because one unexpected private repository must not abort a whole
+collection. The storage layer still refuses outright as a last line.
 
 The purge was done by rebuilding the database rather than deleting rows.
 A targeted delete risks missing a table, and recollection is cheap.

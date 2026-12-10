@@ -160,7 +160,16 @@ impl<'a> Collector<'a> {
             ));
         }
 
+        let mut private_owned = 0usize;
         for r in &repos {
+            // The query asks for public repositories only, so this is a
+            // belt-and-braces skip. Skipping rather than erroring keeps
+            // one unexpected private repository from aborting an entire
+            // collection.
+            if r.is_private {
+                private_owned += 1;
+                continue;
+            }
             let id = self.store.put_repository(&RepoRecord {
                 platform: SourcePlatform::GitHub,
                 name_with_owner: r.name_with_owner.clone(),
@@ -179,6 +188,12 @@ impl<'a> Collector<'a> {
         }
 
         // ---- Stage 2: GitHub activity per period -----------------------
+        if private_owned > 0 {
+            self.log(&format!(
+                "{private_owned} private owned repositories skipped; names never stored"
+            ));
+        }
+
         progress.set(Stage::CollectingGitHubActivity, StageState::Running);
         let mut gh_detail = Vec::new();
 
@@ -1087,6 +1102,7 @@ async fn discover_repositories(
     query($login:String!, $cursor:String) {
       user(login:$login) {
         repositories(first:100, after:$cursor, ownerAffiliations:[OWNER],
+                     privacy: PUBLIC,
                      orderBy:{field:CREATED_AT, direction:ASC}) {
           pageInfo { hasNextPage endCursor }
           nodes {

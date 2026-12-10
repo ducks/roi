@@ -455,6 +455,30 @@ the external contributions metric exists to measure. Paging raised the
 external repository count from 10 to 17 and the excluded private count
 from 78 to 306.
 
-GitHub's search API refuses to return results past 1,000, so the loop
-stops before requesting a page that would error, and reports the set as
-a lower bound rather than as complete.
+GitHub's search API refuses to return results past 1,000 per query. See
+D34 for how that limit is avoided rather than accepted.
+
+### D34. A period that exceeds the search limit is split, not truncated
+
+`pull_request_repositories` asks for a window's result count first. A
+window at or above the 1,000-result limit is halved and each half
+queried separately, recursively, until every sub-window fits.
+
+Accepting the limit would have meant silently losing the tail for any
+prolific period, and silently is the problem: the metric would look
+complete while missing exactly the long-tail contributions it exists to
+measure. The reference account sits at 651 for its busiest year, so
+nothing is lost today, but a design that only works below a threshold
+nobody checks is a bug waiting for a more active account.
+
+Splitting by time rather than paging deeper works because each query
+carries its own 1,000-result allowance. Verified against the live API:
+a full year returned 651, and its two halves returned 291 and 360,
+summing exactly with no gap or double-count at the boundary.
+
+Search runs against a separate quota from the main API, so the extra
+count queries are close to free.
+
+A single day that still exceeds the limit cannot be split further, and
+is reported as truncated. That requires more than 1,000 pull requests in
+one day.

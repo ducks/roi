@@ -396,26 +396,89 @@ impl GitHubAdapter {
     /// kind of external contribution a developer makes, so discovering
     /// them separately is necessary rather than an optimisation.
     ///
-    /// Pages through results rather than reading only the first page.
-    /// A developer with many pull requests concentrates the early pages
-    /// on their busiest repositories, so a single page systematically
-    /// misses the occasional contribution to someone else's project,
-    /// which is exactly the activity this metric is about.
+    /// GitHub's search API refuses to return results past 1,000 for any
+    /// one query, so a prolific period would silently lose the tail.
+    /// Rather than accept that, a window whose result count approaches
+    /// the limit is split in half and each half queried separately,
+    /// recursively, until every sub-window fits. Search is a free
+    /// operation against a separate quota, so the extra queries cost
+    /// little.
     ///
-    /// The search API stops at 1,000 results. Beyond that the repository
-    /// set is a lower bound, which the caller reports as partial
-    /// coverage rather than presenting as complete.
+    /// A window that cannot be split further and still exceeds the limit
+    /// is reported as truncated, which only happens for more than 1,000
+    /// pull requests in a single day.
     pub async fn pull_request_repositories(
         &self,
         login: &str,
         period: Period,
     ) -> Result<(Vec<String>, bool, usize), SourceError> {
-        let query = format!(
-            "is:pr author:{login} created:{}..{}",
-            period.start.date_naive(),
-            period.end.date_naive()
-        );
+        let mut repos: Vec<String> = Vec::new();
+        let mut private_count = 0usize;
+        let mut truncated = false;
 
+        // An explicit stack rather than recursion, because an async
+        // function cannot recurse without boxing.
+        let mut windows = vec![period];
+
+        while let Some(window) = windows.pop() {
+            let count = self.pull_request_count(login, window).await?;
+
+            // Comfortably clear of the limit: one paged pass is enough.
+            if count < SEARCH_RESULT_CAP {
+                let (found, private_seen) = self.pull_request_page_through(login, window).await?;
+                private_count += private_seen;
+                for r in found {
+                    if !repos.contains(&r) {
+                        repos.push(r);
+                    }
+                }
+                continue;
+            }
+
+            // Too many results. Split the window, unless it is already
+            // a single day and cannot be split.
+            match split_period(window) {
+                Some((first, second)) => {
+                    windows.push(first);
+                    windows.push(second);
+                }
+                None => {
+                    truncated = true;
+                    let (found, private_seen) =
+                        self.pull_request_page_through(login, window).await?;
+                    private_count += private_seen;
+                    for r in found {
+                        if !repos.contains(&r) {
+                            repos.push(r);
+                        }
+                    }
+                }
+            }
+        }
+
+        repos.sort();
+        repos.dedup();
+        Ok((repos, truncated, private_count))
+    }
+
+    /// How many pull requests match, without fetching them.
+    async fn pull_request_count(&self, login: &str, period: Period) -> Result<u32, SourceError> {
+        let q = serde_json::json!({
+            "query": PR_COUNT_QUERY,
+            "variables": { "q": pr_search_query(login, period) }
+        });
+        let resp: GraphQlResponse<SearchData> =
+            self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+        Ok(resp.into_data()?.search.issue_count)
+    }
+
+    /// Page through one window that is known to fit under the limit.
+    async fn pull_request_page_through(
+        &self,
+        login: &str,
+        period: Period,
+    ) -> Result<(Vec<String>, usize), SourceError> {
+        let query = pr_search_query(login, period);
         let mut repos: Vec<String> = Vec::new();
         // Private repositories are excluded here rather than later. An
         // authenticated token can see private repositories the developer
@@ -425,8 +488,6 @@ impl GitHubAdapter {
         let mut private_count = 0usize;
         let mut cursor: Option<String> = None;
         let mut seen = 0u32;
-        // Reported by every page; the last one read is authoritative.
-        let mut total;
 
         loop {
             let q = serde_json::json!({
@@ -436,7 +497,6 @@ impl GitHubAdapter {
             let resp: GraphQlResponse<SearchData> =
                 self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
             let search = resp.into_data()?.search;
-            total = search.issue_count;
 
             let page = search.nodes.len() as u32;
             seen += page;
@@ -461,20 +521,13 @@ impl GitHubAdapter {
             if cursor.is_none() {
                 break;
             }
-            // The search API refuses to page past 1,000 results, so stop
-            // before it errors and report the set as a lower bound.
+            // The API errors past this point, so stop before asking.
             if seen >= SEARCH_RESULT_CAP {
                 break;
             }
         }
 
-        repos.sort();
-        repos.dedup();
-
-        // Truncated only when the API genuinely withheld results, not
-        // merely because more than one page existed.
-        let truncated = total > seen;
-        Ok((repos, truncated, private_count))
+        Ok((repos, private_count))
     }
 
     /// Which package manifests a repository contains at its root.
@@ -1024,6 +1077,7 @@ pub struct SearchResults {
     pub issue_count: u32,
     #[serde(default)]
     pub page_info: SearchPageInfo,
+    #[serde(default)]
     pub nodes: Vec<SearchNode>,
 }
 
@@ -1052,6 +1106,38 @@ pub struct SearchRepo {
 
 /// GitHub's search API refuses to return results past this offset.
 pub const SEARCH_RESULT_CAP: u32 = 1000;
+
+/// The search query for a developer's pull requests in a window.
+pub fn pr_search_query(login: &str, period: Period) -> String {
+    format!(
+        "is:pr author:{login} created:{}..{}",
+        period.start.date_naive(),
+        period.end.date_naive()
+    )
+}
+
+/// Halve a window, or None when it is already a single day.
+///
+/// Splitting by time rather than paging deeper is what lets a prolific
+/// period be collected completely: each half is a separate query with
+/// its own 1,000-result allowance.
+pub fn split_period(period: Period) -> Option<(Period, Period)> {
+    let span = period.end - period.start;
+    if span.num_days() <= 1 {
+        return None;
+    }
+    let mid = period.start + span / 2;
+    if mid <= period.start || mid >= period.end {
+        return None;
+    }
+    Some((Period::new(period.start, mid), Period::new(mid, period.end)))
+}
+
+pub const PR_COUNT_QUERY: &str = r#"
+query($q:String!) {
+  search(query:$q, type:ISSUE, first:1) { issueCount }
+}
+"#;
 
 pub const PR_REPOS_QUERY: &str = r#"
 query($q:String!, $cursor:String) {
@@ -1538,6 +1624,61 @@ mod tests {
             search.page_info.end_cursor.as_deref(),
             Some("Y3Vyc29yOjEwMA==")
         );
+    }
+
+    #[test]
+    fn a_window_splits_in_half_so_a_prolific_period_is_not_truncated() {
+        // GitHub refuses results past 1,000 per query. Splitting the
+        // window gives each half its own allowance, so a developer with
+        // 5,000 pull requests in a year is collected completely rather
+        // than silently cut off at 1,000.
+        let year = Period::calendar_year(2026);
+        let (first, second) = split_period(year).unwrap();
+
+        assert_eq!(first.start, year.start);
+        assert_eq!(second.end, year.end);
+        assert_eq!(
+            first.end, second.start,
+            "the halves must not overlap or gap"
+        );
+        // Exact instants, so the pair covers the original with nothing
+        // lost. Comparing day counts would mislead: num_days truncates
+        // each half of an odd-length window, so they sum to one less.
+        assert_eq!(
+            (first.end - first.start) + (second.end - second.start),
+            year.end - year.start
+        );
+    }
+
+    #[test]
+    fn splitting_recurses_down_to_a_day() {
+        let mut window = Period::calendar_year(2026);
+        let mut depth = 0;
+        while let Some((first, _second)) = split_period(window) {
+            window = first;
+            depth += 1;
+            assert!(depth < 20, "splitting must terminate");
+        }
+        assert!(window.days() <= 1, "splitting bottoms out at a single day");
+    }
+
+    #[test]
+    fn a_single_day_cannot_be_split_further() {
+        let day = Period::new(
+            Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap(),
+            Utc.with_ymd_and_hms(2026, 6, 2, 0, 0, 0).unwrap(),
+        );
+        assert!(
+            split_period(day).is_none(),
+            "an unsplittable window is reported as truncated instead"
+        );
+    }
+
+    #[test]
+    fn the_search_query_names_the_window_it_covers() {
+        let q = pr_search_query("ducks", Period::calendar_year(2026));
+        assert!(q.contains("author:ducks"));
+        assert!(q.contains("2026-01-01..2027-01-01"));
     }
 
     #[test]

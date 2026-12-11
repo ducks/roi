@@ -95,28 +95,35 @@ impl WebConfig {
         }
     }
 
-    /// Periods to collect: the configured pair plus the year before the
-    /// baseline, so a historical control is available.
+    /// Periods to collect.
     ///
-    /// A year still in progress is collected only up to today, so a
-    /// partial year is never stored as though it were complete.
+    /// These must be exactly the windows the report asks about. Commit
+    /// counts are apportioned across a period's active days from a
+    /// single period total, so summing part of an apportioned series is
+    /// not the same as asking GitHub about that shorter window. For one
+    /// account a full-year 2025 collection sliced to December 11
+    /// reported 1,364 commits where GitHub says 1,467, a 7% error on
+    /// the baseline.
+    ///
+    /// Collecting the report's own windows removes the slicing
+    /// entirely, so each period's total is exact by construction.
     pub fn collection_periods(&self) -> Vec<roi_core::Period> {
         use chrono::Datelike;
         let now = Utc::now();
-        [
-            self.default_baseline - 1,
-            self.default_baseline,
-            self.default_comparison,
-        ]
-        .into_iter()
-        .map(|y| {
-            if y >= now.year() {
-                roi_core::Period::year_to_date(y, now)
-            } else {
-                roi_core::Period::calendar_year(y)
-            }
-        })
-        .collect()
+        let pair = self.period_pair();
+
+        // The two periods the report compares, plus the year before the
+        // baseline on the same alignment, so a historical control is
+        // available without introducing a differently-shaped window.
+        let historical = if pair.baseline.end.year() > pair.baseline.start.year()
+            || pair.baseline == roi_core::Period::calendar_year(pair.baseline.start.year())
+        {
+            roi_core::Period::calendar_year(self.default_baseline - 1)
+        } else {
+            roi_core::Period::year_to_date(self.default_baseline - 1, now)
+        };
+
+        vec![historical, pair.baseline, pair.comparison]
     }
 }
 

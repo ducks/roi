@@ -604,8 +604,12 @@ fn github_token() -> Result<String> {
     )
 }
 
-/// Periods to collect. Defaults to the configured years plus the one before
-/// the baseline, so a historical baseline is available.
+/// Periods to collect.
+///
+/// Must match the windows the report asks about. Commit counts are
+/// apportioned across a period's active days from one period total, so
+/// summing part of an apportioned series is not the same as asking
+/// GitHub about that shorter window.
 fn resolve_collection_periods(config: &Config, years: &[i32]) -> Vec<Period> {
     let now = Utc::now();
     let years: Vec<i32> = if years.is_empty() {
@@ -618,12 +622,17 @@ fn resolve_collection_periods(config: &Config, years: &[i32]) -> Vec<Period> {
         years.to_vec()
     };
 
+    // When the comparison year is still running the report compares
+    // year-to-date windows, so every collected period uses the same
+    // alignment. Mixing a full calendar year with a year-to-date report
+    // window means the report slices an apportioned series, which does
+    // not reproduce the provider's figure for that slice.
+    let ytd = years.iter().any(|y| *y >= now.year());
+
     years
         .into_iter()
         .map(|y| {
-            // A year still in progress is collected only up to today, so a
-            // partial year is never stored as though it were complete.
-            if y == now.year() {
+            if ytd {
                 Period::year_to_date(y, now)
             } else {
                 Period::calendar_year(y)
@@ -696,6 +705,26 @@ mod tests {
         let periods = resolve_collection_periods(&config, &[]);
         assert_eq!(periods.len(), 3, "baseline-1, baseline, comparison");
         assert_eq!(periods[0].start.year(), config.default_baseline - 1);
+    }
+
+    #[test]
+    fn collected_periods_match_the_reported_pair() {
+        // The failure this prevents: collecting a full calendar year
+        // while reporting a year-to-date window makes the report sum
+        // part of an apportioned series, which under-reported one
+        // account's baseline by 7%.
+        let config = Config::default();
+        let collected = resolve_collection_periods(&config, &[]);
+        let reported = resolve_period_pair(&config, None, None, false);
+
+        assert!(
+            collected.contains(&reported.baseline),
+            "the baseline window must be collected exactly as reported"
+        );
+        assert!(
+            collected.contains(&reported.comparison),
+            "the comparison window must be collected exactly as reported"
+        );
     }
 
     #[test]

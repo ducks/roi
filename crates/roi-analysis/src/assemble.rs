@@ -208,24 +208,23 @@ pub fn build_report(
     // Owner-authored commits in their own repositories. Deliberately
     // distinct from the total by anyone: a repository receiving many
     // commits does not mean its owner authored them.
+    // Owner-authored commits in the developer's own repositories.
+    // Must use the same ownership filter as the total below, or the
+    // pair inverts: attribution is collected for third-party
+    // repositories too.
     builder = builder.metric(
         "commits_authored_in_owned_repos",
-        counted(
-            store,
-            developer_id,
-            EventKind::RepositoryCommitsAttributed,
+        value_with(
+            store.owned_repository_commits_in(developer_id, display_name, periods.baseline)? as f64,
             periods.baseline,
-            filter,
             gh_cov(periods.baseline),
-        )?,
-        counted(
-            store,
-            developer_id,
-            EventKind::RepositoryCommitsAttributed,
+        ),
+        value_with(
+            store.owned_repository_commits_in(developer_id, display_name, periods.comparison)?
+                as f64,
             periods.comparison,
-            filter,
             gh_cov(periods.comparison),
-        )?,
+        ),
     );
 
     // ROI does not collect an archive timestamp, so this is a current

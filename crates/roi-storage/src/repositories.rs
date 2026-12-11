@@ -641,6 +641,37 @@ impl Store {
             .ok())
     }
 
+    /// Commits the developer authored in repositories they own.
+    ///
+    /// The owner-filtered counterpart to
+    /// [`Self::repository_commits_total_in`]. Both must filter
+    /// ownership identically, or the pair reports the developer's own
+    /// commits as exceeding the repositories' total, which is
+    /// impossible: attribution is also collected for third-party
+    /// repositories, and summing those into one side of the pair but
+    /// not the other inverts it.
+    pub fn owned_repository_commits_in(
+        &self,
+        developer_id: &str,
+        owner_login: &str,
+        period: Period,
+    ) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(weight), 0) FROM events
+             WHERE developer_id = ?3
+               AND kind = 'repository_commits_attributed'
+               AND occurred_at >= ?1 AND occurred_at < ?2
+               AND LOWER(source_id) LIKE ?4 || '/%'",
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id,
+                owner_login.to_ascii_lowercase()
+            ],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect
@@ -785,6 +816,39 @@ mod tests {
                 .unwrap(),
             30,
             "the owner's own commits must stay separate from the repository total"
+        );
+    }
+
+    #[test]
+    fn the_owned_commit_pair_cannot_invert() {
+        // The developer's own commits must never exceed the total for
+        // the same repositories. Filtering ownership on one side of the
+        // pair but not the other made 8,476 "mine" sit above 8,403
+        // "by anyone", which is impossible.
+        let mut store = Store::open_in_memory().unwrap();
+        store
+            .put_events(
+                "github:ducks",
+                &[
+                    mk_attributed("ducks/a", 10, 200),
+                    mk_attributed("NixOS/nixpkgs", 90, 189_011),
+                ],
+            )
+            .unwrap();
+
+        let p = Period::calendar_year(2026);
+        let mine = store
+            .owned_repository_commits_in("github:ducks", "ducks", p)
+            .unwrap();
+        let total = store
+            .repository_commits_total_in("github:ducks", "ducks", p)
+            .unwrap();
+
+        assert_eq!(mine, 10, "the external repository must not be counted");
+        assert_eq!(total, 200);
+        assert!(
+            mine <= total,
+            "own commits cannot exceed the repository total"
         );
     }
 
@@ -1084,6 +1148,32 @@ mod tests {
             .unwrap();
         assert_eq!(in_2026.len(), 1);
         assert_eq!(in_2026[0].1, "pg-bus");
+    }
+
+    fn mk_attributed(repo: &str, mine: u32, total: u32) -> roi_core::Event {
+        use roi_core::{Actor, Confidence, Event, EventKind, EventPayload};
+        Event {
+            id: format!("attr-{repo}"),
+            schema_version: 1,
+            kind: EventKind::RepositoryCommitsAttributed,
+            occurred_at: at(2026, 5, 1),
+            platform: SourcePlatform::GitHub,
+            source_id: repo.to_string(),
+            actor: Some(Actor {
+                platform: SourcePlatform::GitHub,
+                login: "ducks".into(),
+                platform_id: None,
+                is_bot: false,
+            }),
+            project: None,
+            payload: EventPayload::Commit {
+                repository: repo.to_string(),
+                count: mine,
+                repository_total: Some(total),
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![],
+        }
     }
 
     fn repo_commit_event(

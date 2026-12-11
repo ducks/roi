@@ -532,7 +532,12 @@ async fn metric_drilldown(
     // The underlying observations, so a number can always be traced.
     let (events, truncated) = {
         let store = state.store.lock().unwrap();
-        collect_evidence(&store, &metric_id, report.comparison)
+        collect_evidence(
+            &store,
+            &format!("github:{login}"),
+            &metric_id,
+            report.comparison,
+        )
     };
 
     render(DrilldownPage {
@@ -570,6 +575,7 @@ fn coverage_text(c: &roi_core::Coverage) -> String {
 /// Load the events behind a metric for the drill-down table.
 fn collect_evidence(
     store: &roi_storage::Store,
+    developer_id: &str,
     metric_id: &str,
     period: roi_core::Period,
 ) -> (Vec<EventView>, bool) {
@@ -600,7 +606,7 @@ fn collect_evidence(
 
     let mut events = Vec::new();
     for kind in kinds {
-        if let Ok(found) = store.events_in_period(*kind, period, ActorFilter::All) {
+        if let Ok(found) = store.events_in_period(developer_id, *kind, period, ActorFilter::All) {
             events.extend(found);
         }
     }

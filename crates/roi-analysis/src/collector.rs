@@ -170,18 +170,21 @@ impl<'a> Collector<'a> {
                 private_owned += 1;
                 continue;
             }
-            let id = self.store.put_repository(&RepoRecord {
-                platform: SourcePlatform::GitHub,
-                name_with_owner: r.name_with_owner.clone(),
-                created_at: r.created_at,
-                is_fork: r.is_fork,
-                is_archived: r.is_archived,
-                is_private: r.is_private,
-                primary_language: r.primary_language.clone(),
-                stargazer_count: Some(r.stargazer_count),
-                fork_count: Some(r.fork_count),
-                owner_login: Some(r.owner_login.clone()),
-            })?;
+            let id = self.store.put_repository(
+                &developer_id,
+                &RepoRecord {
+                    platform: SourcePlatform::GitHub,
+                    name_with_owner: r.name_with_owner.clone(),
+                    created_at: r.created_at,
+                    is_fork: r.is_fork,
+                    is_archived: r.is_archived,
+                    is_private: r.is_private,
+                    primary_language: r.primary_language.clone(),
+                    stargazer_count: Some(r.stargazer_count),
+                    fork_count: Some(r.fork_count),
+                    owner_login: Some(r.owner_login.clone()),
+                },
+            )?;
             for (lang, bytes) in &r.languages {
                 self.store.put_repository_language(id, lang, *bytes)?;
             }
@@ -234,14 +237,14 @@ impl<'a> Collector<'a> {
                     // instead, where it informs attribution without
                     // entering period totals.
                     let events = github.totals_to_events(login, *period, &totals, Utc::now());
-                    self.store.put_events(&events)?;
+                    self.store.put_events(&developer_id, &events)?;
 
                     // Pull requests, reviews and issues are reported as
                     // period totals. These were previously fetched,
                     // logged and discarded, leaving their metrics empty.
                     let activity =
                         github.activity_total_events(login, *period, &totals, Utc::now());
-                    self.store.put_events(&activity)?;
+                    self.store.put_events(&developer_id, &activity)?;
 
                     // Individual issues, with closure dates. The period
                     // total says how many were opened but nothing about
@@ -345,7 +348,7 @@ impl<'a> Collector<'a> {
                                 })
                                 .collect();
 
-                            self.store.put_events(&events)?;
+                            self.store.put_events(&developer_id, &events)?;
                             self.log(&format!(
                                 "{}: {} issues ({} closed){}",
                                 period.label(),
@@ -660,7 +663,7 @@ impl<'a> Collector<'a> {
                     }
                 }
             }
-            attributed += self.store.put_events(&batch)?;
+            attributed += self.store.put_events(&developer_id, &batch)?;
             self.log(&format!(
                 "{}: attributed commits across {} repositories",
                 period.label(),
@@ -754,7 +757,7 @@ impl<'a> Collector<'a> {
                                 }],
                             })
                             .collect();
-                        star_events += self.store.put_events(&events)?;
+                        star_events += self.store.put_events(&developer_id, &events)?;
                     }
                     Err(e) => {
                         star_failures += 1;
@@ -806,7 +809,7 @@ impl<'a> Collector<'a> {
                                 }],
                             })
                             .collect();
-                        contributor_events += self.store.put_events(&events)?;
+                        contributor_events += self.store.put_events(&developer_id, &events)?;
                     }
                     Ok(_) => {}
                     Err(e) => self.log(&format!(
@@ -869,7 +872,7 @@ impl<'a> Collector<'a> {
                 Ok(releases) if !releases.is_empty() => {
                     bot_releases += releases.iter().filter(|r| r.is_automated()).count();
                     let events = github.releases_to_events(&releases, Utc::now());
-                    release_events += self.store.put_events(&events)?;
+                    release_events += self.store.put_events(&developer_id, &events)?;
                     self.log(&format!(
                         "{}: {} releases",
                         repo.name_with_owner,
@@ -997,9 +1000,10 @@ impl<'a> Collector<'a> {
             }
 
             let events: Vec<Event> = meta.to_events(&[login.to_string()], confidence, Utc::now());
-            written += self.store.put_events(&events)?;
+            written += self.store.put_events(developer_id, &events)?;
 
             self.store.put_package(
+                developer_id,
                 SourcePlatform::CratesIo,
                 &meta.name,
                 meta.declared_repository.as_deref(),
@@ -1134,8 +1138,9 @@ impl<'a> Collector<'a> {
             }
 
             let events = meta.to_events(&[login.to_string()], confidence, Utc::now());
-            self.store.put_events(&events)?;
+            self.store.put_events(developer_id, &events)?;
             self.store.put_package(
+                developer_id,
                 SourcePlatform::RubyGems,
                 &meta.name,
                 meta.declared_repository.as_deref(),
@@ -1231,8 +1236,9 @@ impl<'a> Collector<'a> {
                 Confidence::StronglySupported,
                 Utc::now(),
             );
-            written += self.store.put_events(&events)?;
+            written += self.store.put_events(developer_id, &events)?;
             self.store.put_package(
+                developer_id,
                 SourcePlatform::Npm,
                 &meta.name,
                 meta.declared_repository.as_deref(),

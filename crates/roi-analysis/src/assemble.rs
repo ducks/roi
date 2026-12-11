@@ -125,6 +125,7 @@ pub fn build_report(
         "commits_authored",
         counted(
             store,
+            developer_id,
             EventKind::CommitAuthored,
             periods.baseline,
             filter,
@@ -132,6 +133,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::CommitAuthored,
             periods.comparison,
             filter,
@@ -142,12 +144,12 @@ pub fn build_report(
     builder = builder.metric(
         "active_days",
         value_with(
-            store.active_days(periods.baseline, filter)? as f64,
+            store.active_days(developer_id, periods.baseline, filter)? as f64,
             periods.baseline,
             gh_cov(periods.baseline),
         ),
         value_with(
-            store.active_days(periods.comparison, filter)? as f64,
+            store.active_days(developer_id, periods.comparison, filter)? as f64,
             periods.comparison,
             gh_cov(periods.comparison),
         ),
@@ -163,6 +165,7 @@ pub fn build_report(
             id,
             counted(
                 store,
+                developer_id,
                 kind,
                 periods.baseline,
                 filter,
@@ -170,6 +173,7 @@ pub fn build_report(
             )?,
             counted(
                 store,
+                developer_id,
                 kind,
                 periods.comparison,
                 filter,
@@ -185,6 +189,7 @@ pub fn build_report(
         "issues_opened",
         counted(
             store,
+            developer_id,
             EventKind::IssueOpened,
             periods.baseline,
             filter,
@@ -192,6 +197,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::IssueOpened,
             periods.comparison,
             filter,
@@ -206,6 +212,7 @@ pub fn build_report(
         "commits_authored_in_owned_repos",
         counted(
             store,
+            developer_id,
             EventKind::RepositoryCommitsAttributed,
             periods.baseline,
             filter,
@@ -213,6 +220,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::RepositoryCommitsAttributed,
             periods.comparison,
             filter,
@@ -222,7 +230,7 @@ pub fn build_report(
 
     // ROI does not collect an archive timestamp, so this is a current
     // count rather than a period figure, shown as a snapshot.
-    let archived_total = store.repositories_archived_count()?;
+    let archived_total = store.repositories_archived_count(developer_id)?;
     builder = builder.metric(
         "projects_archived",
         MetricValue::unsupported(
@@ -242,8 +250,8 @@ pub fn build_report(
     );
 
     // ---- Delivery and distribution -------------------------------------
-    let releases_b = logical_releases(store, periods.baseline, filter)?;
-    let releases_c = logical_releases(store, periods.comparison, filter)?;
+    let releases_b = logical_releases(store, developer_id, periods.baseline, filter)?;
+    let releases_c = logical_releases(store, developer_id, periods.comparison, filter)?;
 
     builder = builder.metric(
         "unique_logical_releases",
@@ -289,6 +297,7 @@ pub fn build_report(
         "package_versions_published",
         counted(
             store,
+            developer_id,
             EventKind::PackageVersionPublished,
             periods.baseline,
             filter,
@@ -296,6 +305,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::PackageVersionPublished,
             periods.comparison,
             filter,
@@ -306,6 +316,7 @@ pub fn build_report(
         "packages_first_published",
         counted(
             store,
+            developer_id,
             EventKind::PackageFirstPublished,
             periods.baseline,
             filter,
@@ -313,6 +324,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::PackageFirstPublished,
             periods.comparison,
             filter,
@@ -323,6 +335,7 @@ pub fn build_report(
         "github_releases",
         counted(
             store,
+            developer_id,
             EventKind::ReleasePublished,
             periods.baseline,
             filter,
@@ -330,6 +343,7 @@ pub fn build_report(
         )?,
         counted(
             store,
+            developer_id,
             EventKind::ReleasePublished,
             periods.comparison,
             filter,
@@ -338,8 +352,12 @@ pub fn build_report(
     );
 
     // ---- Repositories created (from repository metadata) ---------------
-    let created_b = store.repositories_created_in(periods.baseline)?.len();
-    let created_c = store.repositories_created_in(periods.comparison)?.len();
+    let created_b = store
+        .repositories_created_in(developer_id, periods.baseline)?
+        .len();
+    let created_c = store
+        .repositories_created_in(developer_id, periods.comparison)?
+        .len();
     builder = builder.metric(
         "repositories_created",
         value_with(created_b as f64, periods.baseline, gh_cov(periods.baseline)),
@@ -384,9 +402,16 @@ pub fn build_report(
     // Commits per active day, a derived rate.
     builder = builder.metric(
         "commits_per_active_day",
-        per_active_day(store, periods.baseline, filter, gh_cov(periods.baseline))?,
         per_active_day(
             store,
+            developer_id,
+            periods.baseline,
+            filter,
+            gh_cov(periods.baseline),
+        )?,
+        per_active_day(
+            store,
+            developer_id,
             periods.comparison,
             filter,
             gh_cov(periods.comparison),
@@ -394,8 +419,12 @@ pub fn build_report(
     );
 
     // ---- Engineering breadth -------------------------------------------
-    let ecosystems_b = store.ecosystems_entered_in(periods.baseline)?.len();
-    let ecosystems_c = store.ecosystems_entered_in(periods.comparison)?.len();
+    let ecosystems_b = store
+        .ecosystems_entered_in(developer_id, periods.baseline)?
+        .len();
+    let ecosystems_c = store
+        .ecosystems_entered_in(developer_id, periods.comparison)?
+        .len();
 
     builder = builder.metric(
         "ecosystems_entered",
@@ -416,8 +445,8 @@ pub fn build_report(
     // best available signal and is reported, but its coverage says
     // plainly that it is current-state data, so a reader cannot mistake
     // it for historical evidence.
-    let langs_b = store.languages_used_in(periods.baseline, language_threshold)?;
-    let langs_c = store.languages_used_in(periods.comparison, language_threshold)?;
+    let langs_b = store.languages_used_in(developer_id, periods.baseline, language_threshold)?;
+    let langs_c = store.languages_used_in(developer_id, periods.comparison, language_threshold)?;
 
     let language_caveat = |n: usize| -> Coverage {
         if n == 0 {
@@ -451,10 +480,10 @@ pub fn build_report(
 
     // ---- Maintenance and breadth, from per-repository attribution ------
     let maintained_b = store
-        .repositories_maintained_in(periods.baseline, maintenance_threshold)?
+        .repositories_maintained_in(developer_id, periods.baseline, maintenance_threshold)?
         .len();
     let maintained_c = store
-        .repositories_maintained_in(periods.comparison, maintenance_threshold)?
+        .repositories_maintained_in(developer_id, periods.comparison, maintenance_threshold)?
         .len();
 
     builder = builder.metric(
@@ -489,8 +518,10 @@ pub fn build_report(
         ),
     );
 
-    let (own_b, external_b) = store.repositories_touched_in(periods.baseline, display_name)?;
-    let (own_c, external_c) = store.repositories_touched_in(periods.comparison, display_name)?;
+    let (own_b, external_b) =
+        store.repositories_touched_in(developer_id, periods.baseline, display_name)?;
+    let (own_c, external_c) =
+        store.repositories_touched_in(developer_id, periods.comparison, display_name)?;
     let _ = (own_b, own_c);
 
     // A zero here cannot be asserted as an observed zero when the
@@ -535,7 +566,7 @@ pub fn build_report(
             .to_string(),
     );
 
-    let archived = store.repositories_archived_count()?;
+    let archived = store.repositories_archived_count(developer_id)?;
     builder = builder.limitation(format!(
         "{archived} of the developer's repositories are archived in total. ROI does not yet \
          collect archive timestamps, so projects archived during a specific period cannot be \
@@ -547,19 +578,19 @@ pub fn build_report(
     builder = builder.metric(
         "repository_commits_total",
         value_with(
-            store.repository_commits_total_in(periods.baseline)? as f64,
+            store.repository_commits_total_in(developer_id, periods.baseline)? as f64,
             periods.baseline,
             gh_cov(periods.baseline),
         ),
         value_with(
-            store.repository_commits_total_in(periods.comparison)? as f64,
+            store.repository_commits_total_in(developer_id, periods.comparison)? as f64,
             periods.comparison,
             gh_cov(periods.comparison),
         ),
     );
 
     let resolution = |p: Period| -> Result<MetricValue> {
-        Ok(match store.median_issue_resolution_days(p)? {
+        Ok(match store.median_issue_resolution_days(developer_id, p)? {
             Some(d) => value_with(d, p, gh_cov(p)),
             None => MetricValue {
                 value: None,
@@ -581,12 +612,12 @@ pub fn build_report(
     builder = builder.metric(
         "backlog_growth",
         value_with(
-            store.backlog_change_in(periods.baseline)? as f64,
+            store.backlog_change_in(developer_id, periods.baseline)? as f64,
             periods.baseline,
             gh_cov(periods.baseline),
         ),
         value_with(
-            store.backlog_change_in(periods.comparison)? as f64,
+            store.backlog_change_in(developer_id, periods.comparison)? as f64,
             periods.comparison,
             gh_cov(periods.comparison),
         ),
@@ -600,12 +631,12 @@ pub fn build_report(
     builder = builder.metric(
         "yanked_releases",
         value_with(
-            store.yanked_versions_in(periods.baseline)? as f64,
+            store.yanked_versions_in(developer_id, periods.baseline)? as f64,
             periods.baseline,
             reg_cov(periods.baseline),
         ),
         value_with(
-            store.yanked_versions_in(periods.comparison)? as f64,
+            store.yanked_versions_in(developer_id, periods.comparison)? as f64,
             periods.comparison,
             reg_cov(periods.comparison),
         ),
@@ -617,7 +648,7 @@ pub fn build_report(
     // reach a release. Everything still unreleased is invisible, which
     // biases this toward projects that shipped quickly.
     let ttfr = |p: Period| -> Result<MetricValue> {
-        Ok(match store.median_days_to_first_release(p)? {
+        Ok(match store.median_days_to_first_release(developer_id, p)? {
             Some(days) => value_with(days, p, reg_cov(p)),
             // No project reached a first release in this period, so
             // there is nothing to take a median of. Zero would claim
@@ -642,12 +673,12 @@ pub fn build_report(
     builder = builder.metric(
         "issues_reopened",
         value_with(
-            store.issues_reopened_in(periods.baseline)? as f64,
+            store.issues_reopened_in(developer_id, periods.baseline)? as f64,
             periods.baseline,
             gh_cov(periods.baseline),
         ),
         value_with(
-            store.issues_reopened_in(periods.comparison)? as f64,
+            store.issues_reopened_in(developer_id, periods.comparison)? as f64,
             periods.comparison,
             gh_cov(periods.comparison),
         ),
@@ -672,12 +703,12 @@ pub fn build_report(
         "stars_gained",
         with_note(
             "stars_gained",
-            store.stars_gained_in(periods.baseline)?,
+            store.stars_gained_in(developer_id, periods.baseline)?,
             periods.baseline,
         )?,
         with_note(
             "stars_gained",
-            store.stars_gained_in(periods.comparison)?,
+            store.stars_gained_in(developer_id, periods.comparison)?,
             periods.comparison,
         )?,
     );
@@ -686,12 +717,12 @@ pub fn build_report(
         "external_contributors",
         with_note(
             "external_contributors",
-            store.external_contributors_in(periods.baseline)?,
+            store.external_contributors_in(developer_id, periods.baseline)?,
             periods.baseline,
         )?,
         with_note(
             "external_contributors",
-            store.external_contributors_in(periods.comparison)?,
+            store.external_contributors_in(developer_id, periods.comparison)?,
             periods.comparison,
         )?,
     );
@@ -780,12 +811,13 @@ fn coverage_or_unavailable(
 /// A counted metric, carrying the source's coverage.
 fn counted(
     store: &Store,
+    developer_id: &str,
     kind: EventKind,
     period: Period,
     filter: ActorFilter,
     coverage: Coverage,
 ) -> Result<MetricValue> {
-    let n = store.sum_weight(kind, period, filter)? as f64;
+    let n = store.sum_weight(developer_id, kind, period, filter)? as f64;
     Ok(value_with(n, period, coverage))
 }
 
@@ -859,12 +891,13 @@ fn ratio_metric(
 
 fn per_active_day(
     store: &Store,
+    developer_id: &str,
     period: Period,
     filter: ActorFilter,
     coverage: Coverage,
 ) -> Result<MetricValue> {
-    let commits = store.sum_weight(EventKind::CommitAuthored, period, filter)? as f64;
-    let days = store.active_days(period, filter)? as f64;
+    let commits = store.sum_weight(developer_id, EventKind::CommitAuthored, period, filter)? as f64;
+    let days = store.active_days(developer_id, period, filter)? as f64;
     if days == 0.0 {
         return Ok(MetricValue {
             value: None,
@@ -883,6 +916,7 @@ fn per_active_day(
 /// reaching a first release within a period.
 fn logical_releases(
     store: &Store,
+    developer_id: &str,
     period: Period,
     filter: ActorFilter,
 ) -> Result<(usize, usize, usize, usize)> {
@@ -892,7 +926,7 @@ fn logical_releases(
         EventKind::PackageVersionPublished,
         EventKind::PackageFirstPublished,
     ] {
-        events.extend(store.events_in_period(kind, period, filter)?);
+        events.extend(store.events_in_period(developer_id, kind, period, filter)?);
     }
 
     let releases = associate_releases(&events);
@@ -978,10 +1012,13 @@ mod tests {
     fn builds_a_report_from_stored_events() {
         let mut store = store_with_coverage();
         store
-            .put_events(&[
-                commit("ducks/a", at(2025, 6, 1), 1448),
-                commit("ducks/b", at(2026, 6, 1), 8545),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    commit("ducks/a", at(2025, 6, 1), 1448),
+                    commit("ducks/b", at(2026, 6, 1), 8545),
+                ],
+            )
             .unwrap();
 
         let report = build_report(
@@ -1129,7 +1166,10 @@ mod tests {
             is_bot: true,
         });
         store
-            .put_events(&[commit("ducks/a", at(2026, 6, 2), 100), bot_commit])
+            .put_events(
+                "github:ducks",
+                &[commit("ducks/a", at(2026, 6, 2), 100), bot_commit],
+            )
             .unwrap();
 
         let pair = PeriodPair::calendar_years(2025, 2026);

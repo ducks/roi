@@ -36,7 +36,15 @@ impl Store {
     /// adding one, which is what makes a collection run resumable. The
     /// payload and attribution are refreshed because identity resolution
     /// may have improved since the event was first seen.
-    pub fn put_event(&self, event: &Event) -> Result<()> {
+    /// Insert or update an event, scoped to a developer.
+    ///
+    /// The stored id combines the developer with the event's
+    /// content-derived id. Two developers analysing the same repository
+    /// produce the same content id for the same upstream observation,
+    /// and without the prefix one would overwrite the other's
+    /// attribution.
+    pub fn put_event(&self, developer_id: &str, event: &Event) -> Result<()> {
+        let scoped_id = scoped_event_id(developer_id, &event.id);
         let (actor_login, actor_is_bot) = match &event.actor {
             Some(a) => (Some(a.login.clone()), a.is_bot),
             None => (None, false),
@@ -46,8 +54,8 @@ impl Store {
             "INSERT INTO events (
                  id, schema_version, kind, occurred_at, platform, source_id,
                  actor_login, actor_is_bot, project_id, payload_json,
-                 attribution, evidence_json, weight, collected_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                 attribution, evidence_json, weight, collected_at, developer_id
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
              ON CONFLICT(id) DO UPDATE SET
                  payload_json  = excluded.payload_json,
                  attribution   = excluded.attribution,
@@ -58,7 +66,7 @@ impl Store {
                  actor_is_bot  = excluded.actor_is_bot,
                  collected_at  = excluded.collected_at",
             params![
-                event.id,
+                scoped_id,
                 event.schema_version as i64,
                 serde_json::to_string(&event.kind)?.trim_matches('"'),
                 event.occurred_at.to_rfc3339(),
@@ -72,13 +80,14 @@ impl Store {
                 serde_json::to_string(&event.evidence)?,
                 event.weight() as i64,
                 Utc::now().to_rfc3339(),
+                developer_id,
             ],
         )?;
         Ok(())
     }
 
     /// Insert many events in one transaction.
-    pub fn put_events(&mut self, events: &[Event]) -> Result<usize> {
+    pub fn put_events(&mut self, developer_id: &str, events: &[Event]) -> Result<usize> {
         let tx = self.conn_mut().transaction()?;
         for e in events {
             let (actor_login, actor_is_bot) = match &e.actor {
@@ -89,8 +98,8 @@ impl Store {
                 "INSERT INTO events (
                      id, schema_version, kind, occurred_at, platform, source_id,
                      actor_login, actor_is_bot, project_id, payload_json,
-                     attribution, evidence_json, weight, collected_at
-                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)
+                     attribution, evidence_json, weight, collected_at, developer_id
+                 ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)
                  ON CONFLICT(id) DO UPDATE SET
                      payload_json  = excluded.payload_json,
                      attribution   = excluded.attribution,
@@ -99,7 +108,7 @@ impl Store {
                      project_id    = excluded.project_id,
                      collected_at  = excluded.collected_at",
                 params![
-                    e.id,
+                    scoped_event_id(developer_id, &e.id),
                     e.schema_version as i64,
                     serde_json::to_string(&e.kind)?.trim_matches('"'),
                     e.occurred_at.to_rfc3339(),
@@ -113,6 +122,7 @@ impl Store {
                     serde_json::to_string(&e.evidence)?,
                     e.weight() as i64,
                     Utc::now().to_rfc3339(),
+                    developer_id,
                 ],
             )?;
         }
@@ -124,11 +134,18 @@ impl Store {
     ///
     /// Uses `weight`, not row count, because a commit event aggregates many
     /// commits. Counting rows would report repositories, not commits.
-    pub fn sum_weight(&self, kind: EventKind, period: Period, filter: ActorFilter) -> Result<i64> {
+    pub fn sum_weight(
+        &self,
+        developer_id: &str,
+        kind: EventKind,
+        period: Period,
+        filter: ActorFilter,
+    ) -> Result<i64> {
         let kind_slug = serde_json::to_string(&kind)?.trim_matches('"').to_string();
         let sql = format!(
             "SELECT COALESCE(SUM(weight), 0) FROM events
-             WHERE kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}",
+             WHERE developer_id = ?4
+               AND kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}",
             filter.sql()
         );
         let total: i64 = self.conn().query_row(
@@ -136,7 +153,8 @@ impl Store {
             params![
                 kind_slug,
                 period.start.to_rfc3339(),
-                period.end.to_rfc3339()
+                period.end.to_rfc3339(),
+                developer_id
             ],
             |r| r.get(0),
         )?;
@@ -146,6 +164,7 @@ impl Store {
     /// Number of distinct events of a kind in a period, ignoring weight.
     pub fn count_events(
         &self,
+        developer_id: &str,
         kind: EventKind,
         period: Period,
         filter: ActorFilter,
@@ -153,7 +172,8 @@ impl Store {
         let kind_slug = serde_json::to_string(&kind)?.trim_matches('"').to_string();
         let sql = format!(
             "SELECT COUNT(*) FROM events
-             WHERE kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}",
+             WHERE developer_id = ?4
+               AND kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}",
             filter.sql()
         );
         let n: i64 = self.conn().query_row(
@@ -161,7 +181,8 @@ impl Store {
             params![
                 kind_slug,
                 period.start.to_rfc3339(),
-                period.end.to_rfc3339()
+                period.end.to_rfc3339(),
+                developer_id
             ],
             |r| r.get(0),
         )?;
@@ -171,6 +192,7 @@ impl Store {
     /// Load events of a kind in a period, for drill-down.
     pub fn events_in_period(
         &self,
+        developer_id: &str,
         kind: EventKind,
         period: Period,
         filter: ActorFilter,
@@ -181,7 +203,8 @@ impl Store {
                     actor_login, actor_is_bot, project_id, payload_json,
                     attribution, evidence_json
              FROM events
-             WHERE kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}
+             WHERE developer_id = ?4
+               AND kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3{}
              ORDER BY occurred_at",
             filter.sql()
         );
@@ -190,7 +213,8 @@ impl Store {
             params![
                 kind_slug,
                 period.start.to_rfc3339(),
-                period.end.to_rfc3339()
+                period.end.to_rfc3339(),
+                developer_id
             ],
             |r| {
                 Ok((
@@ -233,7 +257,12 @@ impl Store {
             let attribution: Confidence = serde_json::from_str(&format!("\"{attribution_s}\""))?;
 
             out.push(Event {
-                id,
+                // Strip the developer prefix so callers see the
+                // content-derived id they created.
+                id: id
+                    .split_once('|')
+                    .map(|(_, rest)| rest.to_string())
+                    .unwrap_or(id),
                 schema_version: schema_version as u32,
                 kind,
                 occurred_at: DateTime::parse_from_rfc3339(&occurred)
@@ -257,15 +286,25 @@ impl Store {
     }
 
     /// Distinct UTC dates carrying a commit event in the period.
-    pub fn active_days(&self, period: Period, filter: ActorFilter) -> Result<i64> {
+    pub fn active_days(
+        &self,
+        developer_id: &str,
+        period: Period,
+        filter: ActorFilter,
+    ) -> Result<i64> {
         let sql = format!(
             "SELECT COUNT(DISTINCT substr(occurred_at, 1, 10)) FROM events
-             WHERE kind = 'commit_authored' AND occurred_at >= ?1 AND occurred_at < ?2{}",
+             WHERE developer_id = ?3
+               AND kind = 'commit_authored' AND occurred_at >= ?1 AND occurred_at < ?2{}",
             filter.sql()
         );
         let n: i64 = self.conn().query_row(
             &sql,
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?;
         Ok(n)
@@ -351,6 +390,14 @@ impl Store {
     }
 }
 
+/// Combine a developer with an event's content-derived id.
+///
+/// Keeps collection idempotent per developer while letting two
+/// developers hold their own attribution of the same observation.
+pub(crate) fn scoped_event_id(developer_id: &str, event_id: &str) -> String {
+    format!("{developer_id}|{event_id}")
+}
+
 pub(crate) fn platform_from_slug(slug: &str) -> SourcePlatform {
     match slug {
         "crates.io" => SourcePlatform::CratesIo,
@@ -416,12 +463,122 @@ mod tests {
     }
 
     #[test]
+    fn one_developers_events_are_invisible_to_another() {
+        // The bug this exists for: with one database per developer the
+        // queries filtered only on period and kind, which was correct.
+        // Serving many developers from one database, that returned the
+        // union of everyone's activity, so a report for one account
+        // showed another's commits under their name.
+        let mut store = Store::open_in_memory().unwrap();
+        store.upsert_developer("github:alice", None).unwrap();
+        store.upsert_developer("github:bob", None).unwrap();
+
+        store
+            .put_events(
+                "github:alice",
+                &[commit_event("alice/app", at(2026, 3, 1), 500, false)],
+            )
+            .unwrap();
+        store
+            .put_events(
+                "github:bob",
+                &[commit_event("bob/thing", at(2026, 3, 1), 7, false)],
+            )
+            .unwrap();
+
+        let p = Period::calendar_year(2026);
+        assert_eq!(
+            store
+                .sum_weight(
+                    "github:alice",
+                    EventKind::CommitAuthored,
+                    p,
+                    ActorFilter::All
+                )
+                .unwrap(),
+            500
+        );
+        assert_eq!(
+            store
+                .sum_weight("github:bob", EventKind::CommitAuthored, p, ActorFilter::All)
+                .unwrap(),
+            7,
+            "bob must not inherit alice's commits"
+        );
+
+        // A developer with no events sees zero, not everyone else's.
+        store.upsert_developer("github:carol", None).unwrap();
+        assert_eq!(
+            store
+                .sum_weight(
+                    "github:carol",
+                    EventKind::CommitAuthored,
+                    p,
+                    ActorFilter::All
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn two_developers_can_hold_the_same_observation_separately() {
+        // Two people analysed for the same shared repository produce the
+        // same content-derived event id. Without scoping, one would
+        // overwrite the other's attribution.
+        let mut store = Store::open_in_memory().unwrap();
+        store.upsert_developer("github:alice", None).unwrap();
+        store.upsert_developer("github:bob", None).unwrap();
+
+        let shared = commit_event("org/shared", at(2026, 3, 1), 10, false);
+        store
+            .put_events("github:alice", std::slice::from_ref(&shared))
+            .unwrap();
+        store
+            .put_events("github:bob", std::slice::from_ref(&shared))
+            .unwrap();
+
+        let p = Period::calendar_year(2026);
+        for dev in ["github:alice", "github:bob"] {
+            assert_eq!(
+                store
+                    .sum_weight(dev, EventKind::CommitAuthored, p, ActorFilter::All)
+                    .unwrap(),
+                10,
+                "{dev} keeps their own attribution of the shared observation"
+            );
+        }
+        let rows: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 2, "one row per developer, not one overwritten row");
+    }
+
+    #[test]
+    fn re_collection_stays_idempotent_within_a_developer() {
+        let mut store = Store::open_in_memory().unwrap();
+        store.upsert_developer("github:alice", None).unwrap();
+        let e = commit_event("alice/app", at(2026, 3, 1), 10, false);
+        for _ in 0..3 {
+            store
+                .put_events("github:alice", std::slice::from_ref(&e))
+                .unwrap();
+        }
+        let rows: i64 = store
+            .conn()
+            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+    }
+
+    #[test]
     fn recollecting_the_same_event_does_not_duplicate_it() {
         let store = Store::open_in_memory().unwrap();
         let e = commit_event("ducks/roi", at(2026, 3, 1), 10, false);
-        store.put_event(&e).unwrap();
-        store.put_event(&e).unwrap();
-        store.put_event(&e).unwrap();
+        store.put_event("github:ducks", &e).unwrap();
+        store.put_event("github:ducks", &e).unwrap();
+        store.put_event("github:ducks", &e).unwrap();
 
         let n: i64 = store
             .conn()
@@ -431,6 +588,7 @@ mod tests {
         assert_eq!(
             store
                 .sum_weight(
+                    "github:ducks",
                     EventKind::CommitAuthored,
                     Period::calendar_year(2026),
                     ActorFilter::All
@@ -447,19 +605,29 @@ mod tests {
             commit_event("ducks/a", at(2026, 1, 5), 683, false),
             commit_event("ducks/b", at(2026, 2, 5), 317, false),
         ];
-        store.put_events(&events).unwrap();
+        store.put_events("github:ducks", &events).unwrap();
 
         let period = Period::calendar_year(2026);
         assert_eq!(
             store
-                .sum_weight(EventKind::CommitAuthored, period, ActorFilter::All)
+                .sum_weight(
+                    "github:ducks",
+                    EventKind::CommitAuthored,
+                    period,
+                    ActorFilter::All
+                )
                 .unwrap(),
             1000
         );
         // Two rows, a thousand commits. Conflating these would report 2.
         assert_eq!(
             store
-                .count_events(EventKind::CommitAuthored, period, ActorFilter::All)
+                .count_events(
+                    "github:ducks",
+                    EventKind::CommitAuthored,
+                    period,
+                    ActorFilter::All
+                )
                 .unwrap(),
             2
         );
@@ -469,25 +637,29 @@ mod tests {
     fn period_boundaries_do_not_leak_between_years() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_events(&[
-                commit_event(
-                    "ducks/a",
-                    Utc.with_ymd_and_hms(2025, 12, 31, 23, 59, 59).unwrap(),
-                    1,
-                    false,
-                ),
-                commit_event(
-                    "ducks/b",
-                    Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
-                    1,
-                    false,
-                ),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    commit_event(
+                        "ducks/a",
+                        Utc.with_ymd_and_hms(2025, 12, 31, 23, 59, 59).unwrap(),
+                        1,
+                        false,
+                    ),
+                    commit_event(
+                        "ducks/b",
+                        Utc.with_ymd_and_hms(2026, 1, 1, 0, 0, 0).unwrap(),
+                        1,
+                        false,
+                    ),
+                ],
+            )
             .unwrap();
 
         assert_eq!(
             store
                 .sum_weight(
+                    "github:ducks",
                     EventKind::CommitAuthored,
                     Period::calendar_year(2025),
                     ActorFilter::All
@@ -498,6 +670,7 @@ mod tests {
         assert_eq!(
             store
                 .sum_weight(
+                    "github:ducks",
                     EventKind::CommitAuthored,
                     Period::calendar_year(2026),
                     ActorFilter::All
@@ -511,27 +684,45 @@ mod tests {
     fn bot_filtering_changes_the_total() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_events(&[
-                commit_event("ducks/a", at(2026, 1, 5), 100, false),
-                commit_event("ducks/b", at(2026, 1, 6), 50, true),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    commit_event("ducks/a", at(2026, 1, 5), 100, false),
+                    commit_event("ducks/b", at(2026, 1, 6), 50, true),
+                ],
+            )
             .unwrap();
         let p = Period::calendar_year(2026);
         assert_eq!(
             store
-                .sum_weight(EventKind::CommitAuthored, p, ActorFilter::All)
+                .sum_weight(
+                    "github:ducks",
+                    EventKind::CommitAuthored,
+                    p,
+                    ActorFilter::All
+                )
                 .unwrap(),
             150
         );
         assert_eq!(
             store
-                .sum_weight(EventKind::CommitAuthored, p, ActorFilter::ExcludeBots)
+                .sum_weight(
+                    "github:ducks",
+                    EventKind::CommitAuthored,
+                    p,
+                    ActorFilter::ExcludeBots
+                )
                 .unwrap(),
             100
         );
         assert_eq!(
             store
-                .sum_weight(EventKind::CommitAuthored, p, ActorFilter::OnlyBots)
+                .sum_weight(
+                    "github:ducks",
+                    EventKind::CommitAuthored,
+                    p,
+                    ActorFilter::OnlyBots
+                )
                 .unwrap(),
             50
         );
@@ -541,15 +732,22 @@ mod tests {
     fn active_days_counts_distinct_dates_not_events() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_events(&[
-                commit_event("ducks/a", at(2026, 5, 1), 5, false),
-                commit_event("ducks/b", at(2026, 5, 1), 7, false),
-                commit_event("ducks/c", at(2026, 5, 2), 1, false),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    commit_event("ducks/a", at(2026, 5, 1), 5, false),
+                    commit_event("ducks/b", at(2026, 5, 1), 7, false),
+                    commit_event("ducks/c", at(2026, 5, 2), 1, false),
+                ],
+            )
             .unwrap();
         assert_eq!(
             store
-                .active_days(Period::calendar_year(2026), ActorFilter::All)
+                .active_days(
+                    "github:ducks",
+                    Period::calendar_year(2026),
+                    ActorFilter::All
+                )
                 .unwrap(),
             2
         );
@@ -559,10 +757,11 @@ mod tests {
     fn events_round_trip_through_storage() {
         let store = Store::open_in_memory().unwrap();
         let e = commit_event("ducks/roi", at(2026, 3, 1), 42, false);
-        store.put_event(&e).unwrap();
+        store.put_event("github:ducks", &e).unwrap();
 
         let loaded = store
             .events_in_period(
+                "github:ducks",
                 EventKind::CommitAuthored,
                 Period::calendar_year(2026),
                 ActorFilter::All,

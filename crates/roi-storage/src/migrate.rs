@@ -34,6 +34,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "metric_notes",
         sql: include_str!("../../../migrations/004_metric_notes.sql"),
     },
+    Migration {
+        version: 5,
+        name: "scope_events_to_developer",
+        sql: include_str!("../../../migrations/005_scope_events_to_developer.sql"),
+    },
 ];
 
 /// Apply every migration not yet recorded in `schema_migrations`.

@@ -28,7 +28,7 @@ impl Store {
     /// already filters them, so reaching here means a caller forgot, and
     /// a name that is never written cannot leak into a report. Returning
     /// an error rather than silently skipping makes the mistake loud.
-    pub fn put_repository(&self, repo: &RepoRecord) -> Result<i64> {
+    pub fn put_repository(&self, developer_id: &str, repo: &RepoRecord) -> Result<i64> {
         if repo.is_private {
             return Err(StorageError::PrivateDataRejected(
                 repo.name_with_owner.clone(),
@@ -39,8 +39,8 @@ impl Store {
             "INSERT INTO repositories (
                  platform, name_with_owner, created_at, is_fork, is_archived,
                  is_private, primary_language, stargazer_count, fork_count,
-                 owner_login, collected_at
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
+                 owner_login, collected_at, developer_id
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)
              ON CONFLICT(platform, name_with_owner) DO UPDATE SET
                  created_at = excluded.created_at,
                  is_fork = excluded.is_fork,
@@ -63,11 +63,13 @@ impl Store {
                 repo.fork_count,
                 repo.owner_login,
                 Utc::now().to_rfc3339(),
+                developer_id,
             ],
         )?;
         let id: i64 = self.conn().query_row(
-            "SELECT id FROM repositories WHERE platform = ?1 AND name_with_owner = ?2",
-            params![repo.platform.slug(), repo.name_with_owner],
+            "SELECT id FROM repositories
+             WHERE platform = ?1 AND name_with_owner = ?2 AND developer_id = ?3",
+            params![repo.platform.slug(), repo.name_with_owner, developer_id],
             |r| r.get(0),
         )?;
         Ok(id)
@@ -76,14 +78,23 @@ impl Store {
     /// Repositories created within a period, excluding forks.
     ///
     /// Forks are excluded because forking is not creating a project.
-    pub fn repositories_created_in(&self, period: Period) -> Result<Vec<String>> {
+    pub fn repositories_created_in(
+        &self,
+        developer_id: &str,
+        period: Period,
+    ) -> Result<Vec<String>> {
         let mut stmt = self.conn().prepare(
             "SELECT name_with_owner FROM repositories
-             WHERE is_fork = 0 AND created_at >= ?1 AND created_at < ?2
+             WHERE developer_id = ?3
+               AND is_fork = 0 AND created_at >= ?1 AND created_at < ?2
              ORDER BY created_at",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get::<_, String>(0),
         )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -91,13 +102,18 @@ impl Store {
 
     /// Repositories that existed before a period began, which is the
     /// population for maintenance metrics.
-    pub fn repositories_existing_before(&self, period: Period) -> Result<Vec<String>> {
+    pub fn repositories_existing_before(
+        &self,
+        developer_id: &str,
+        period: Period,
+    ) -> Result<Vec<String>> {
         let mut stmt = self.conn().prepare(
             "SELECT name_with_owner FROM repositories
-             WHERE is_fork = 0 AND created_at IS NOT NULL AND created_at < ?1
+             WHERE developer_id = ?2
+               AND is_fork = 0 AND created_at IS NOT NULL AND created_at < ?1
              ORDER BY created_at",
         )?;
-        let rows = stmt.query_map(params![period.start.to_rfc3339()], |r| {
+        let rows = stmt.query_map(params![period.start.to_rfc3339(), developer_id], |r| {
             r.get::<_, String>(0)
         })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -127,6 +143,7 @@ impl Store {
     /// that does not parse, stores null and simply does not join.
     pub fn put_package(
         &self,
+        developer_id: &str,
         platform: SourcePlatform,
         name: &str,
         declared_repository: Option<&str>,
@@ -139,8 +156,8 @@ impl Store {
         self.conn().execute(
             "INSERT INTO packages
                  (platform, name, declared_repository, repo_slug,
-                  first_published_at, collected_at)
-             VALUES (?1,?2,?3,?4,?5,?6)
+                  first_published_at, collected_at, developer_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
              ON CONFLICT(platform, name) DO UPDATE SET
                  declared_repository = excluded.declared_repository,
                  repo_slug = excluded.repo_slug,
@@ -153,6 +170,7 @@ impl Store {
                 repo_slug,
                 first_published_at.map(|d| d.to_rfc3339()),
                 Utc::now().to_rfc3339(),
+                developer_id,
             ],
         )?;
         Ok(())
@@ -170,6 +188,7 @@ impl Store {
     /// maintenance.
     pub fn repositories_maintained_in(
         &self,
+        developer_id: &str,
         period: Period,
         min_commits: u32,
     ) -> Result<Vec<(String, i64)>> {
@@ -177,7 +196,9 @@ impl Store {
             "SELECT e.source_id, SUM(e.weight) AS commits
              FROM events e
              JOIN repositories r ON r.name_with_owner = e.source_id
+                 AND r.developer_id = e.developer_id
              WHERE e.kind = 'repository_commits_attributed'
+               AND e.developer_id = ?4
                AND e.actor_is_bot = 0
                AND e.occurred_at >= ?1 AND e.occurred_at < ?2
                AND r.is_fork = 0
@@ -191,7 +212,8 @@ impl Store {
             params![
                 period.start.to_rfc3339(),
                 period.end.to_rfc3339(),
-                min_commits as i64
+                min_commits as i64,
+                developer_id
             ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )?;
@@ -202,6 +224,7 @@ impl Store {
     /// split into their own and other people's.
     pub fn repositories_touched_in(
         &self,
+        developer_id: &str,
         period: Period,
         owner_login: &str,
     ) -> Result<(usize, usize)> {
@@ -211,12 +234,17 @@ impl Store {
         // "looked, found nothing in this period" rather than "contributed".
         let mut stmt = self.conn().prepare(
             "SELECT DISTINCT source_id FROM events
-             WHERE kind = 'repository_commits_attributed'
+             WHERE developer_id = ?3
+               AND kind = 'repository_commits_attributed'
                AND weight > 0
                AND occurred_at >= ?1 AND occurred_at < ?2",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get::<_, String>(0),
         )?;
 
@@ -244,17 +272,21 @@ impl Store {
     /// "First-ever" means the developer had never published to that
     /// registry before the period began, so re-publishing to a familiar
     /// registry does not count as entering it.
-    pub fn ecosystems_entered_in(&self, period: Period) -> Result<Vec<String>> {
+    pub fn ecosystems_entered_in(&self, developer_id: &str, period: Period) -> Result<Vec<String>> {
         let mut stmt = self.conn().prepare(
             "SELECT platform, MIN(first_published_at) AS entered
              FROM packages
-             WHERE first_published_at IS NOT NULL
+             WHERE first_published_at IS NOT NULL AND developer_id = ?3
              GROUP BY platform
              HAVING entered >= ?1 AND entered < ?2
              ORDER BY platform",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get::<_, String>(0),
         )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -281,14 +313,21 @@ impl Store {
     /// GitHub reports bytes as they are today, so a repository rewritten
     /// from one language to another reports both regardless of when
     /// either was written.
-    pub fn languages_used_in(&self, period: Period, min_share: f64) -> Result<Vec<(String, i64)>> {
+    pub fn languages_used_in(
+        &self,
+        developer_id: &str,
+        period: Period,
+        min_share: f64,
+    ) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn().prepare(
             "WITH active AS (
                  SELECT r.id FROM repositories r
                  WHERE r.is_fork = 0
+                   AND r.developer_id = ?4
                    AND EXISTS (
                        SELECT 1 FROM events e
                        WHERE e.kind = 'repository_commits_attributed'
+                         AND e.developer_id = ?4
                          AND e.source_id = r.name_with_owner
                          AND e.weight > 0
                          AND e.occurred_at >= ?1 AND e.occurred_at < ?2
@@ -314,7 +353,8 @@ impl Store {
             params![
                 period.start.to_rfc3339(),
                 period.end.to_rfc3339(),
-                min_share
+                min_share,
+                developer_id
             ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )?;
@@ -330,20 +370,30 @@ impl Store {
     ///
     /// Returns `None` when no project in the period can be measured,
     /// which is distinct from a median of zero.
-    pub fn median_days_to_first_release(&self, period: Period) -> Result<Option<f64>> {
+    pub fn median_days_to_first_release(
+        &self,
+        developer_id: &str,
+        period: Period,
+    ) -> Result<Option<f64>> {
         let mut stmt = self.conn().prepare(
             "SELECT CAST(julianday(p.first_published_at) - julianday(r.created_at) AS REAL)
              FROM packages p
              JOIN repositories r
                ON r.name_with_owner = p.repo_slug
              WHERE p.first_published_at IS NOT NULL
+               AND p.developer_id = ?3
+               AND r.developer_id = ?3
                AND r.created_at IS NOT NULL
                AND p.first_published_at >= ?1
                AND p.first_published_at < ?2
                AND julianday(p.first_published_at) >= julianday(r.created_at)",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get::<_, f64>(0),
         )?;
 
@@ -367,13 +417,18 @@ impl Store {
     /// version yanked after collection still reads as live. Yanking
     /// promptly is responsible maintenance, so a rise here is not
     /// straightforwardly bad.
-    pub fn yanked_versions_in(&self, period: Period) -> Result<i64> {
+    pub fn yanked_versions_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*) FROM events
-             WHERE kind IN ('package_version_published', 'package_first_published')
+             WHERE developer_id = ?3
+               AND kind IN ('package_version_published', 'package_first_published')
                AND occurred_at >= ?1 AND occurred_at < ?2
                AND payload_json LIKE '%\"yanked\":true%'",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?)
     }
@@ -384,16 +439,21 @@ impl Store {
     /// Reported beside the owner-authored count so the difference is
     /// visible rather than assumed. A repository receiving 500 commits
     /// does not mean its owner authored 500.
-    pub fn repository_commits_total_in(&self, period: Period) -> Result<i64> {
+    pub fn repository_commits_total_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COALESCE(SUM(
                  CAST(json_extract(payload_json, '$.repository_total') AS INTEGER)
              ), 0)
              FROM events
-             WHERE kind = 'repository_commits_attributed'
+             WHERE developer_id = ?3
+               AND kind = 'repository_commits_attributed'
                AND occurred_at >= ?1 AND occurred_at < ?2
                AND json_extract(payload_json, '$.repository_total') IS NOT NULL",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?)
     }
@@ -405,18 +465,28 @@ impl Store {
     /// invisible here, and self-filed issues closed immediately pull the
     /// median down. Returns `None` when nothing closed, which is
     /// different from a median of zero.
-    pub fn median_issue_resolution_days(&self, period: Period) -> Result<Option<f64>> {
+    pub fn median_issue_resolution_days(
+        &self,
+        developer_id: &str,
+        period: Period,
+    ) -> Result<Option<f64>> {
         let mut stmt = self.conn().prepare(
             "SELECT CAST(julianday(c.occurred_at) - julianday(o.occurred_at) AS REAL)
              FROM events c
              JOIN events o
                ON o.source_id = c.source_id AND o.kind = 'issue_opened'
              WHERE c.kind = 'issue_closed'
+               AND c.developer_id = ?3
+               AND o.developer_id = ?3
                AND c.occurred_at >= ?1 AND c.occurred_at < ?2
                AND julianday(c.occurred_at) >= julianday(o.occurred_at)",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get::<_, f64>(0),
         )?;
 
@@ -437,12 +507,18 @@ impl Store {
     ///
     /// A growing backlog can indicate more users as readily as neglect,
     /// which is why the metric is contextual rather than evaluative.
-    pub fn backlog_change_in(&self, period: Period) -> Result<i64> {
+    pub fn backlog_change_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         let count = |kind: &str| -> Result<i64> {
             Ok(self.conn().query_row(
                 "SELECT COUNT(*) FROM events
-                 WHERE kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3",
-                params![kind, period.start.to_rfc3339(), period.end.to_rfc3339()],
+                 WHERE developer_id = ?4
+                   AND kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3",
+                params![
+                    kind,
+                    period.start.to_rfc3339(),
+                    period.end.to_rfc3339(),
+                    developer_id
+                ],
                 |r| r.get(0),
             )?)
         };
@@ -451,9 +527,14 @@ impl Store {
         // would double-count, so it is excluded by source_id shape.
         let opened: i64 = self.conn().query_row(
             "SELECT COUNT(*) FROM events
-             WHERE kind = 'issue_opened' AND source_id LIKE '%#%'
+             WHERE developer_id = ?3
+               AND kind = 'issue_opened' AND source_id LIKE '%#%'
                AND occurred_at >= ?1 AND occurred_at < ?2",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?;
         Ok(opened - count("issue_closed")?)
@@ -464,36 +545,48 @@ impl Store {
     /// Counted from dated star events, so this is a genuine period
     /// figure rather than a current total. Stars measure visibility,
     /// not use: a valuable internal tool may have none.
-    pub fn stars_gained_in(&self, period: Period) -> Result<i64> {
+    pub fn stars_gained_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*) FROM events
-             WHERE source_id LIKE 'star:%'
+             WHERE developer_id = ?3 AND source_id LIKE 'star:%'
                AND occurred_at >= ?1 AND occurred_at < ?2",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?)
     }
 
     /// Distinct external contributors across the developer's
     /// repositories in a period.
-    pub fn external_contributors_in(&self, period: Period) -> Result<i64> {
+    pub fn external_contributors_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COUNT(DISTINCT actor_login) FROM events
-             WHERE source_id LIKE 'contrib:%'
+             WHERE developer_id = ?3 AND source_id LIKE 'contrib:%'
                AND actor_login IS NOT NULL
                AND occurred_at >= ?1 AND occurred_at < ?2",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?)
     }
 
     /// Issues reopened during a period.
-    pub fn issues_reopened_in(&self, period: Period) -> Result<i64> {
+    pub fn issues_reopened_in(&self, developer_id: &str, period: Period) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COUNT(*) FROM events
-             WHERE kind = 'issue_reopened'
+             WHERE developer_id = ?3 AND kind = 'issue_reopened'
                AND occurred_at >= ?1 AND occurred_at < ?2",
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| r.get(0),
         )?)
     }
@@ -531,23 +624,33 @@ impl Store {
     /// A count rather than a period metric: ROI does not yet collect
     /// archive timestamps, so it cannot say when a repository was
     /// archived.
-    pub fn repositories_archived_count(&self) -> Result<i64> {
+    pub fn repositories_archived_count(&self, developer_id: &str) -> Result<i64> {
         Ok(self.conn().query_row(
-            "SELECT COUNT(*) FROM repositories WHERE is_archived = 1",
-            [],
+            "SELECT COUNT(*) FROM repositories
+             WHERE is_archived = 1 AND developer_id = ?1",
+            params![developer_id],
             |r| r.get(0),
         )?)
     }
 
     /// Packages whose first-ever publication falls inside a period.
-    pub fn packages_first_published_in(&self, period: Period) -> Result<Vec<(String, String)>> {
+    pub fn packages_first_published_in(
+        &self,
+        developer_id: &str,
+        period: Period,
+    ) -> Result<Vec<(String, String)>> {
         let mut stmt = self.conn().prepare(
             "SELECT platform, name FROM packages
-             WHERE first_published_at >= ?1 AND first_published_at < ?2
+             WHERE developer_id = ?3
+               AND first_published_at >= ?1 AND first_published_at < ?2
              ORDER BY first_published_at",
         )?;
         let rows = stmt.query_map(
-            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            params![
+                period.start.to_rfc3339(),
+                period.end.to_rfc3339(),
+                developer_id
+            ],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         )?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
@@ -636,14 +739,23 @@ mod tests {
         };
         // The owner wrote 30 of 500 commits in these repositories.
         store
-            .put_events(&[mk("ducks/a", 10, 200), mk("ducks/b", 20, 300)])
+            .put_events(
+                "github:ducks",
+                &[mk("ducks/a", 10, 200), mk("ducks/b", 20, 300)],
+            )
             .unwrap();
 
         let p = Period::calendar_year(2026);
-        assert_eq!(store.repository_commits_total_in(p).unwrap(), 500);
+        assert_eq!(
+            store
+                .repository_commits_total_in("github:ducks", p)
+                .unwrap(),
+            500
+        );
         assert_eq!(
             store
                 .sum_weight(
+                    "github:ducks",
                     EventKind::RepositoryCommitsAttributed,
                     p,
                     crate::events::ActorFilter::All
@@ -663,7 +775,7 @@ mod tests {
         r.is_private = true;
 
         assert!(matches!(
-            store.put_repository(&r),
+            store.put_repository("github:ducks", &r),
             Err(StorageError::PrivateDataRejected(_))
         ));
 
@@ -678,10 +790,16 @@ mod tests {
     fn repositories_upsert_rather_than_duplicate() {
         let store = Store::open_in_memory().unwrap();
         let a = store
-            .put_repository(&repo("ducks/roi", Some(at(2026, 12, 9)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/roi", Some(at(2026, 12, 9)), false),
+            )
             .unwrap();
         let b = store
-            .put_repository(&repo("ducks/roi", Some(at(2026, 12, 9)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/roi", Some(at(2026, 12, 9)), false),
+            )
             .unwrap();
         assert_eq!(a, b);
     }
@@ -690,17 +808,26 @@ mod tests {
     fn creation_query_respects_period_and_excludes_forks() {
         let store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/new", Some(at(2026, 3, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/new", Some(at(2026, 3, 1)), false),
+            )
             .unwrap();
         store
-            .put_repository(&repo("ducks/old", Some(at(2025, 3, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/old", Some(at(2025, 3, 1)), false),
+            )
             .unwrap();
         store
-            .put_repository(&repo("ducks/forked", Some(at(2026, 4, 1)), true))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/forked", Some(at(2026, 4, 1)), true),
+            )
             .unwrap();
 
         let created = store
-            .repositories_created_in(Period::calendar_year(2026))
+            .repositories_created_in("github:ducks", Period::calendar_year(2026))
             .unwrap();
         assert_eq!(created, vec!["ducks/new".to_string()]);
     }
@@ -709,14 +836,20 @@ mod tests {
     fn maintenance_population_is_repos_predating_the_period() {
         let store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/old", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/old", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store
-            .put_repository(&repo("ducks/new", Some(at(2026, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/new", Some(at(2026, 1, 1)), false),
+            )
             .unwrap();
 
         let existing = store
-            .repositories_existing_before(Period::calendar_year(2026))
+            .repositories_existing_before("github:ducks", Period::calendar_year(2026))
             .unwrap();
         assert_eq!(existing, vec!["ducks/old".to_string()]);
     }
@@ -727,6 +860,7 @@ mod tests {
         // crates.io entered in 2025, then used again in 2026.
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "jobl",
                 None,
@@ -735,6 +869,7 @@ mod tests {
             .unwrap();
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "pg-bus",
                 None,
@@ -744,6 +879,7 @@ mod tests {
         // RubyGems entered in 2026.
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::RubyGems,
                 "yaml-janitor",
                 None,
@@ -752,12 +888,12 @@ mod tests {
             .unwrap();
 
         let in_2025 = store
-            .ecosystems_entered_in(Period::calendar_year(2025))
+            .ecosystems_entered_in("github:ducks", Period::calendar_year(2025))
             .unwrap();
         assert_eq!(in_2025, vec!["crates.io".to_string()]);
 
         let in_2026 = store
-            .ecosystems_entered_in(Period::calendar_year(2026))
+            .ecosystems_entered_in("github:ducks", Period::calendar_year(2026))
             .unwrap();
         assert_eq!(
             in_2026,
@@ -770,7 +906,10 @@ mod tests {
     fn a_marginal_language_is_below_the_threshold() {
         let store = Store::open_in_memory().unwrap();
         let id = store
-            .put_repository(&repo("ducks/thing", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/thing", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store.put_repository_language(id, "Rust", 100_000).unwrap();
         // A generated config file, well under any sane threshold.
@@ -780,11 +919,14 @@ mod tests {
 
         let mut store = store;
         store
-            .put_events(&[repo_commit_event("ducks/thing", at(2026, 5, 1), 10, false)])
+            .put_events(
+                "github:ducks",
+                &[repo_commit_event("ducks/thing", at(2026, 5, 1), 10, false)],
+            )
             .unwrap();
 
         let langs = store
-            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .languages_used_in("github:ducks", Period::calendar_year(2026), 0.05)
             .unwrap();
         assert_eq!(langs, vec![("Rust".to_string(), 1)]);
     }
@@ -800,7 +942,10 @@ mod tests {
 
         // One enormous Rust repository.
         let big = store
-            .put_repository(&repo("ducks/big", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/big", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store
             .put_repository_language(big, "Rust", 10_000_000)
@@ -809,11 +954,10 @@ mod tests {
         // Three small repositories that are mostly Nix.
         for i in 0..3 {
             let id = store
-                .put_repository(&repo(
-                    &format!("ducks/small{i}"),
-                    Some(at(2024, 1, 1)),
-                    false,
-                ))
+                .put_repository(
+                    "github:ducks",
+                    &repo(&format!("ducks/small{i}"), Some(at(2024, 1, 1)), false),
+                )
                 .unwrap();
             store.put_repository_language(id, "Nix", 5_000).unwrap();
         }
@@ -828,10 +972,10 @@ mod tests {
                 false,
             ));
         }
-        store.put_events(&events).unwrap();
+        store.put_events("github:ducks", &events).unwrap();
 
         let langs = store
-            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .languages_used_in("github:ducks", Period::calendar_year(2026), 0.05)
             .unwrap();
 
         // Nix is 0.15% of all bytes but 100% of three repositories.
@@ -842,10 +986,16 @@ mod tests {
     fn languages_come_only_from_repositories_worked_on_in_the_period() {
         let store = Store::open_in_memory().unwrap();
         let worked = store
-            .put_repository(&repo("ducks/active", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/active", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         let idle = store
-            .put_repository(&repo("ducks/idle", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/idle", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store
             .put_repository_language(worked, "Rust", 50_000)
@@ -856,11 +1006,14 @@ mod tests {
 
         let mut store = store;
         store
-            .put_events(&[repo_commit_event("ducks/active", at(2026, 5, 1), 10, false)])
+            .put_events(
+                "github:ducks",
+                &[repo_commit_event("ducks/active", at(2026, 5, 1), 10, false)],
+            )
             .unwrap();
 
         let langs = store
-            .languages_used_in(Period::calendar_year(2026), 0.05)
+            .languages_used_in("github:ducks", Period::calendar_year(2026), 0.05)
             .unwrap();
         assert_eq!(
             langs,
@@ -874,7 +1027,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert!(
             store
-                .languages_used_in(Period::calendar_year(2026), 0.05)
+                .languages_used_in("github:ducks", Period::calendar_year(2026), 0.05)
                 .unwrap()
                 .is_empty()
         );
@@ -887,6 +1040,7 @@ mod tests {
         // pg-bus first published 2026-10-05.
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "jobl",
                 Some("https://github.com/ducks/jobl"),
@@ -895,6 +1049,7 @@ mod tests {
             .unwrap();
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "pg-bus",
                 Some("https://github.com/ducks/pg-bus"),
@@ -903,7 +1058,7 @@ mod tests {
             .unwrap();
 
         let in_2026 = store
-            .packages_first_published_in(Period::calendar_year(2026))
+            .packages_first_published_in("github:ducks", Period::calendar_year(2026))
             .unwrap();
         assert_eq!(in_2026.len(), 1);
         assert_eq!(in_2026[0].1, "pg-bus");
@@ -953,22 +1108,31 @@ mod tests {
     fn maintenance_requires_the_commit_threshold() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/old", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/old", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store
-            .put_repository(&repo("ducks/barely", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/barely", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
 
         store
-            .put_events(&[
-                repo_commit_event("ducks/old", at(2026, 5, 1), 40, false),
-                // One commit is below the threshold.
-                repo_commit_event("ducks/barely", at(2026, 5, 1), 1, false),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    repo_commit_event("ducks/old", at(2026, 5, 1), 40, false),
+                    // One commit is below the threshold.
+                    repo_commit_event("ducks/barely", at(2026, 5, 1), 1, false),
+                ],
+            )
             .unwrap();
 
         let maintained = store
-            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .repositories_maintained_in("github:ducks", Period::calendar_year(2026), 3)
             .unwrap();
         assert_eq!(maintained.len(), 1);
         assert_eq!(maintained[0].0, "ducks/old");
@@ -979,14 +1143,20 @@ mod tests {
         // The reason the threshold and the bot filter both exist.
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/stale", Some(at(2024, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/stale", Some(at(2024, 1, 1)), false),
+            )
             .unwrap();
         store
-            .put_events(&[repo_commit_event("ducks/stale", at(2026, 5, 1), 12, true)])
+            .put_events(
+                "github:ducks",
+                &[repo_commit_event("ducks/stale", at(2026, 5, 1), 12, true)],
+            )
             .unwrap();
 
         let maintained = store
-            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .repositories_maintained_in("github:ducks", Period::calendar_year(2026), 3)
             .unwrap();
         assert!(
             maintained.is_empty(),
@@ -998,14 +1168,20 @@ mod tests {
     fn a_repository_created_inside_the_period_is_new_work_not_maintenance() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/fresh", Some(at(2026, 2, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/fresh", Some(at(2026, 2, 1)), false),
+            )
             .unwrap();
         store
-            .put_events(&[repo_commit_event("ducks/fresh", at(2026, 5, 1), 100, false)])
+            .put_events(
+                "github:ducks",
+                &[repo_commit_event("ducks/fresh", at(2026, 5, 1), 100, false)],
+            )
             .unwrap();
 
         let maintained = store
-            .repositories_maintained_in(Period::calendar_year(2026), 3)
+            .repositories_maintained_in("github:ducks", Period::calendar_year(2026), 3)
             .unwrap();
         assert!(maintained.is_empty());
     }
@@ -1017,14 +1193,17 @@ mod tests {
         // having contributed during it.
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_events(&[
-                repo_commit_event("someone/active", at(2026, 5, 1), 12, false),
-                repo_commit_event("someone/dormant", at(2026, 5, 1), 0, false),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    repo_commit_event("someone/active", at(2026, 5, 1), 12, false),
+                    repo_commit_event("someone/dormant", at(2026, 5, 1), 0, false),
+                ],
+            )
             .unwrap();
 
         let (_own, external) = store
-            .repositories_touched_in(Period::calendar_year(2026), "ducks")
+            .repositories_touched_in("github:ducks", Period::calendar_year(2026), "ducks")
             .unwrap();
         assert_eq!(external, 1, "only the repository with commits counts");
     }
@@ -1033,15 +1212,18 @@ mod tests {
     fn touched_repositories_split_own_from_external() {
         let mut store = Store::open_in_memory().unwrap();
         store
-            .put_events(&[
-                repo_commit_event("ducks/mine", at(2026, 5, 1), 10, false),
-                repo_commit_event("discourse/discourse", at(2026, 5, 2), 62, false),
-                repo_commit_event("discourse/discourse-kanban", at(2026, 5, 3), 4, false),
-            ])
+            .put_events(
+                "github:ducks",
+                &[
+                    repo_commit_event("ducks/mine", at(2026, 5, 1), 10, false),
+                    repo_commit_event("discourse/discourse", at(2026, 5, 2), 62, false),
+                    repo_commit_event("discourse/discourse-kanban", at(2026, 5, 3), 4, false),
+                ],
+            )
             .unwrap();
 
         let (own, external) = store
-            .repositories_touched_in(Period::calendar_year(2026), "ducks")
+            .repositories_touched_in("github:ducks", Period::calendar_year(2026), "ducks")
             .unwrap();
         assert_eq!(own, 1);
         assert_eq!(external, 2);
@@ -1051,15 +1233,22 @@ mod tests {
     fn time_to_first_release_is_measured_from_repository_creation() {
         let store = Store::open_in_memory().unwrap();
         store
-            .put_repository(&repo("ducks/fast", Some(at(2026, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/fast", Some(at(2026, 1, 1)), false),
+            )
             .unwrap();
         store
-            .put_repository(&repo("ducks/slow", Some(at(2026, 1, 1)), false))
+            .put_repository(
+                "github:ducks",
+                &repo("ducks/slow", Some(at(2026, 1, 1)), false),
+            )
             .unwrap();
 
         // Ten days and thirty days: median of two is their mean.
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "fast",
                 Some("https://github.com/ducks/fast"),
@@ -1068,6 +1257,7 @@ mod tests {
             .unwrap();
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "slow",
                 Some("https://github.com/ducks/slow"),
@@ -1076,7 +1266,7 @@ mod tests {
             .unwrap();
 
         let median = store
-            .median_days_to_first_release(Period::calendar_year(2026))
+            .median_days_to_first_release("github:ducks", Period::calendar_year(2026))
             .unwrap()
             .unwrap();
         assert!((median - 20.0).abs() < 0.01, "got {median}");
@@ -1089,7 +1279,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         assert_eq!(
             store
-                .median_days_to_first_release(Period::calendar_year(2026))
+                .median_days_to_first_release("github:ducks", Period::calendar_year(2026))
                 .unwrap(),
             None
         );
@@ -1100,6 +1290,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "orphan",
                 None,
@@ -1108,7 +1299,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store
-                .median_days_to_first_release(Period::calendar_year(2026))
+                .median_days_to_first_release("github:ducks", Period::calendar_year(2026))
                 .unwrap(),
             None,
             "four crates in the reference account declare no repository"
@@ -1125,7 +1316,13 @@ mod tests {
             ("https://github.com/ducks/d/tree/main/sub", "ducks/d"),
         ] {
             store
-                .put_package(SourcePlatform::CratesIo, expected, Some(url), None)
+                .put_package(
+                    "github:ducks",
+                    SourcePlatform::CratesIo,
+                    expected,
+                    Some(url),
+                    None,
+                )
                 .unwrap();
             let slug: Option<String> = store
                 .conn()
@@ -1164,12 +1361,12 @@ mod tests {
             evidence: vec![],
         };
         store
-            .put_events(&[mk("good", false), mk("bad", true)])
+            .put_events("github:ducks", &[mk("good", false), mk("bad", true)])
             .unwrap();
 
         assert_eq!(
             store
-                .yanked_versions_in(Period::calendar_year(2026))
+                .yanked_versions_in("github:ducks", Period::calendar_year(2026))
                 .unwrap(),
             1
         );
@@ -1181,6 +1378,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .put_package(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "claux",
                 None,

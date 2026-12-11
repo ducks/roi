@@ -682,6 +682,7 @@ impl GitHubAdapter {
                         number: n.number.unwrap_or(0),
                         created_at: created,
                         closed_at: n.closed_at,
+                        reopened_count: n.timeline_items.map(|t| t.total_count).unwrap_or(0),
                     });
                 }
 
@@ -696,6 +697,116 @@ impl GitHubAdapter {
         }
 
         Ok((out, truncated))
+    }
+
+    /// Stars added to a repository, with the date each was given.
+    ///
+    /// Unlike a current star total, these are dated, so "stars gained
+    /// during a period" is a real period metric rather than a snapshot
+    /// presented as history. Newest first, so collection can stop once
+    /// it passes the period being asked about.
+    pub async fn stars_since(
+        &self,
+        owner: &str,
+        name: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Vec<DateTime<Utc>>, SourceError> {
+        let mut out = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let q = serde_json::json!({
+                "query": STARS_QUERY,
+                "variables": { "owner": owner, "name": name, "cursor": cursor }
+            });
+            let resp: GraphQlResponse<StarsData> =
+                self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+            let Some(stars) = resp.into_data()?.repository.map(|r| r.stargazers) else {
+                break;
+            };
+
+            let mut reached_cutoff = false;
+            for edge in &stars.edges {
+                if edge.starred_at < since {
+                    // Ordered newest first, so everything beyond this
+                    // point predates the window.
+                    reached_cutoff = true;
+                    break;
+                }
+                out.push(edge.starred_at);
+            }
+
+            if reached_cutoff || !stars.page_info.has_next_page {
+                break;
+            }
+            cursor = stars.page_info.end_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Distinct non-bot authors other than the developer who committed
+    /// to a repository in a period.
+    ///
+    /// Measures inbound collaboration, which depends on visibility as
+    /// much as on the software.
+    pub async fn external_contributors(
+        &self,
+        owner: &str,
+        name: &str,
+        exclude_login: &str,
+        period: Period,
+    ) -> Result<Vec<String>, SourceError> {
+        let mut logins: Vec<String> = Vec::new();
+        let mut cursor: Option<String> = None;
+
+        loop {
+            let q = serde_json::json!({
+                "query": CONTRIBUTORS_QUERY,
+                "variables": {
+                    "owner": owner,
+                    "name": name,
+                    "since": period.start.to_rfc3339(),
+                    "until": period.end.to_rfc3339(),
+                    "cursor": cursor,
+                }
+            });
+            let resp: GraphQlResponse<ContributorsData> =
+                self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+            let Some(history) = resp
+                .into_data()?
+                .repository
+                .and_then(|r| r.default_branch_ref)
+                .and_then(|b| b.target)
+                .map(|t| t.history)
+            else {
+                break;
+            };
+
+            for node in &history.nodes {
+                let Some(login) = node.author.as_ref().and_then(|a| a.user.as_ref()) else {
+                    continue;
+                };
+                let l = &login.login;
+                if l.eq_ignore_ascii_case(exclude_login) || Actor::looks_like_bot(l) {
+                    continue;
+                }
+                if !logins.iter().any(|x| x.eq_ignore_ascii_case(l)) {
+                    logins.push(l.clone());
+                }
+            }
+
+            if !history.page_info.has_next_page {
+                break;
+            }
+            cursor = history.page_info.end_cursor;
+            if cursor.is_none() {
+                break;
+            }
+        }
+        Ok(logins)
     }
 
     /// Which package manifests a repository contains at its root.
@@ -1324,6 +1435,12 @@ pub struct IssueRecord {
     pub number: u64,
     pub created_at: DateTime<Utc>,
     pub closed_at: Option<DateTime<Utc>>,
+    /// How many times the issue was reopened after being closed.
+    ///
+    /// Collected on the same query as the issue itself, so it costs no
+    /// extra request. A contextual signal rather than a defect count:
+    /// reopening can reflect good follow-through as easily as a bad fix.
+    pub reopened_count: u32,
 }
 
 impl IssueRecord {
@@ -1353,6 +1470,8 @@ pub struct IssueSearchResults {
 #[serde(rename_all = "camelCase")]
 pub struct IssueNode {
     #[serde(default)]
+    pub timeline_items: Option<TotalCount>,
+    #[serde(default)]
     pub number: Option<u64>,
     #[serde(default)]
     pub created_at: Option<DateTime<Utc>>,
@@ -1369,7 +1488,108 @@ query($q:String!, $cursor:String) {
     nodes {
       ... on Issue {
         number createdAt closedAt
+        timelineItems(first:0, itemTypes:[REOPENED_EVENT]) { totalCount }
         repository { nameWithOwner isPrivate }
+      }
+    }
+  }
+}
+"#;
+
+#[derive(Debug, Deserialize)]
+pub struct StarsData {
+    pub repository: Option<StarsRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct StarsRepo {
+    pub stargazers: StarConnection,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StarConnection {
+    pub page_info: SearchPageInfo,
+    #[serde(default)]
+    pub edges: Vec<StarEdge>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StarEdge {
+    pub starred_at: DateTime<Utc>,
+}
+
+pub const STARS_QUERY: &str = r#"
+query($owner:String!, $name:String!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    stargazers(first:100, after:$cursor,
+               orderBy:{field:STARRED_AT, direction:DESC}) {
+      pageInfo { hasNextPage endCursor }
+      edges { starredAt }
+    }
+  }
+}
+"#;
+
+#[derive(Debug, Deserialize)]
+pub struct ContributorsData {
+    pub repository: Option<ContributorsRepo>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributorsRepo {
+    pub default_branch_ref: Option<ContributorsBranch>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContributorsBranch {
+    pub target: Option<ContributorsTarget>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContributorsTarget {
+    pub history: ContributorHistory,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContributorHistory {
+    pub page_info: SearchPageInfo,
+    #[serde(default)]
+    pub nodes: Vec<ContributorNode>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ContributorNode {
+    #[serde(default)]
+    pub author: Option<CommitAuthor>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CommitAuthor {
+    #[serde(default)]
+    pub user: Option<AuthorUser>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AuthorUser {
+    pub login: String,
+}
+
+pub const CONTRIBUTORS_QUERY: &str = r#"
+query($owner:String!, $name:String!, $since:GitTimestamp!,
+      $until:GitTimestamp!, $cursor:String) {
+  repository(owner:$owner, name:$name) {
+    defaultBranchRef {
+      target {
+        ... on Commit {
+          history(since:$since, until:$until, first:100, after:$cursor) {
+            pageInfo { hasNextPage endCursor }
+            nodes { author { user { login } } }
+          }
+        }
       }
     }
   }
@@ -2018,6 +2238,7 @@ mod tests {
             number: 1,
             created_at: Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
             closed_at: None,
+            reopened_count: 0,
         };
         assert_eq!(
             open.resolution_days(),
@@ -2039,6 +2260,7 @@ mod tests {
             number: 1,
             created_at: Utc.with_ymd_and_hms(2026, 5, 10, 0, 0, 0).unwrap(),
             closed_at: Some(Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap()),
+            reopened_count: 0,
         };
         assert_eq!(weird.resolution_days(), None);
     }
@@ -2049,6 +2271,7 @@ mod tests {
             "pageInfo":{"hasNextPage":false,"endCursor":null},
             "nodes":[
               {"number":1,"createdAt":"2026-09-06T00:00:00Z","closedAt":"2026-09-06T06:00:00Z",
+               "timelineItems":{"totalCount":2},
                "repository":{"nameWithOwner":"example/public-thing","isPrivate":false}},
               {"number":2,"createdAt":"2026-09-07T00:00:00Z","closedAt":null,
                "repository":{"nameWithOwner":"acme-internal/secret","isPrivate":true}}
@@ -2062,6 +2285,11 @@ mod tests {
             .collect();
         assert_eq!(public.len(), 1);
         assert_eq!(public[0].number, Some(1));
+        assert_eq!(
+            public[0].timeline_items.as_ref().map(|t| t.total_count),
+            Some(2),
+            "reopen count rides along with the issue, costing no extra request"
+        );
     }
 
     #[test]

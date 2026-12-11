@@ -639,6 +639,48 @@ pub fn build_report(
         ttfr(periods.comparison)?,
     );
 
+    builder = builder.metric(
+        "issues_reopened",
+        value_with(
+            store.issues_reopened_in(periods.baseline)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.issues_reopened_in(periods.comparison)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    builder = builder.metric(
+        "stars_gained",
+        value_with(
+            store.stars_gained_in(periods.baseline)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.stars_gained_in(periods.comparison)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    builder = builder.metric(
+        "external_contributors",
+        value_with(
+            store.external_contributors_in(periods.baseline)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.external_contributors_in(periods.comparison)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
     // ---- Adoption: downloads are a snapshot, never a period metric -----
     let downloads = store.latest_cumulative(SourcePlatform::CratesIo, "downloads")?;
     let download_note = match downloads {

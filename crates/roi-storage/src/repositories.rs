@@ -459,6 +459,45 @@ impl Store {
         Ok(opened - count("issue_closed")?)
     }
 
+    /// Stars gained during a period.
+    ///
+    /// Counted from dated star events, so this is a genuine period
+    /// figure rather than a current total. Stars measure visibility,
+    /// not use: a valuable internal tool may have none.
+    pub fn stars_gained_in(&self, period: Period) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM events
+             WHERE source_id LIKE 'star:%'
+               AND occurred_at >= ?1 AND occurred_at < ?2",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Distinct external contributors across the developer's
+    /// repositories in a period.
+    pub fn external_contributors_in(&self, period: Period) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(DISTINCT actor_login) FROM events
+             WHERE source_id LIKE 'contrib:%'
+               AND actor_login IS NOT NULL
+               AND occurred_at >= ?1 AND occurred_at < ?2",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Issues reopened during a period.
+    pub fn issues_reopened_in(&self, period: Period) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM events
+             WHERE kind = 'issue_reopened'
+               AND occurred_at >= ?1 AND occurred_at < ?2",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect

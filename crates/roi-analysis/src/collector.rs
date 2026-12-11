@@ -298,7 +298,50 @@ impl<'a> Collector<'a> {
                                         attribution: Confidence::Verified,
                                         evidence: vec![],
                                     });
-                                    std::iter::once(opened).chain(closed)
+                                    // One event per reopening. GitHub
+                                    // gives a count rather than dates,
+                                    // so each is anchored at the issue's
+                                    // closure, the nearest known
+                                    // instant, and the evidence says so.
+                                    let reopened: Vec<Event> = (0..i.reopened_count)
+                                        .filter_map(|n| {
+                                            let at = i.closed_at?;
+                                            Some(Event {
+                                                id: Event::derive_id(
+                                                    SourcePlatform::GitHub,
+                                                    EventKind::IssueReopened,
+                                                    &format!(
+                                                        "{}#{}:reopen{}",
+                                                        i.repository, i.number, n
+                                                    ),
+                                                    at,
+                                                ),
+                                                schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                                                kind: EventKind::IssueReopened,
+                                                occurred_at: at,
+                                                platform: SourcePlatform::GitHub,
+                                                source_id: format!("{}#{}", i.repository, i.number),
+                                                actor: None,
+                                                project: Some(i.repository.clone()),
+                                                payload: EventPayload::Issue {
+                                                    repository: i.repository.clone(),
+                                                    number: i.number,
+                                                },
+                                                attribution: Confidence::Verified,
+                                                evidence: vec![roi_core::Evidence {
+                                                    source_ref: "graphql:issue.timelineItems \
+                                                         REOPENED_EVENT count; GitHub reports \
+                                                         a count rather than dates, so this \
+                                                         is anchored at the issue's closure"
+                                                        .into(),
+                                                    url: None,
+                                                    collected_at: Utc::now(),
+                                                }],
+                                            })
+                                        })
+                                        .collect();
+
+                                    std::iter::once(opened).chain(closed).chain(reopened)
                                 })
                                 .collect();
 
@@ -643,6 +686,134 @@ impl<'a> Collector<'a> {
                 detail: gh_detail.join(", "),
             },
         );
+
+        // ---- Adoption: dated stars and inbound contributors ------------
+        //
+        // Star edges carry the date each star was given, so "stars
+        // gained in a period" is a real period figure rather than a
+        // current total presented as history.
+        progress.set(Stage::CollectingReleaseHistory, StageState::Running);
+        let earliest = periods
+            .iter()
+            .map(|p| p.start)
+            .min()
+            .unwrap_or_else(Utc::now);
+
+        let mut star_events = 0usize;
+        let mut contributor_events = 0usize;
+
+        for repo in repos
+            .iter()
+            .filter(|r| !r.is_fork && !r.is_external_to(login))
+        {
+            let Some((owner, name)) = repo.name_with_owner.split_once('/') else {
+                continue;
+            };
+
+            if repo.stargazer_count > 0 {
+                match github.stars_since(owner, name, earliest).await {
+                    Ok(dates) => {
+                        let events: Vec<Event> = dates
+                            .iter()
+                            .enumerate()
+                            .map(|(i, at)| Event {
+                                id: Event::derive_id(
+                                    SourcePlatform::GitHub,
+                                    EventKind::WorkflowCompleted,
+                                    &format!("star:{}#{i}", repo.name_with_owner),
+                                    *at,
+                                ),
+                                schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                                // Reusing an existing kind would conflate
+                                // stars with workflows, so stars are
+                                // stored under their own source_id prefix
+                                // and queried by it.
+                                kind: EventKind::WorkflowCompleted,
+                                occurred_at: *at,
+                                platform: SourcePlatform::GitHub,
+                                source_id: format!("star:{}", repo.name_with_owner),
+                                actor: None,
+                                project: Some(repo.name_with_owner.clone()),
+                                payload: EventPayload::Repository {
+                                    name_with_owner: repo.name_with_owner.clone(),
+                                    is_fork: false,
+                                },
+                                attribution: Confidence::Verified,
+                                evidence: vec![roi_core::Evidence {
+                                    source_ref: "graphql:repository.stargazers.starredAt".into(),
+                                    url: Some(format!(
+                                        "https://github.com/{}/stargazers",
+                                        repo.name_with_owner
+                                    )),
+                                    collected_at: Utc::now(),
+                                }],
+                            })
+                            .collect();
+                        star_events += self.store.put_events(&events)?;
+                    }
+                    Err(e) => self.log(&format!("{}: stars failed: {e}", repo.name_with_owner)),
+                }
+            }
+
+            for period in periods {
+                match github
+                    .external_contributors(owner, name, login, *period)
+                    .await
+                {
+                    Ok(logins) if !logins.is_empty() => {
+                        let events: Vec<Event> = logins
+                            .iter()
+                            .map(|l| Event {
+                                id: Event::derive_id(
+                                    SourcePlatform::GitHub,
+                                    EventKind::ProjectRevived,
+                                    &format!("contrib:{}:{l}", repo.name_with_owner),
+                                    period.start,
+                                ),
+                                schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                                kind: EventKind::ProjectRevived,
+                                occurred_at: period.start,
+                                platform: SourcePlatform::GitHub,
+                                source_id: format!("contrib:{}:{l}", repo.name_with_owner),
+                                actor: Some(roi_core::Actor {
+                                    platform: SourcePlatform::GitHub,
+                                    login: l.clone(),
+                                    platform_id: None,
+                                    is_bot: false,
+                                }),
+                                project: Some(repo.name_with_owner.clone()),
+                                payload: EventPayload::Repository {
+                                    name_with_owner: repo.name_with_owner.clone(),
+                                    is_fork: false,
+                                },
+                                attribution: Confidence::Verified,
+                                evidence: vec![roi_core::Evidence {
+                                    source_ref: format!(
+                                        "graphql:repository history authors in {}, excluding \
+                                         the developer and bots",
+                                        period.label()
+                                    ),
+                                    url: None,
+                                    collected_at: Utc::now(),
+                                }],
+                            })
+                            .collect();
+                        contributor_events += self.store.put_events(&events)?;
+                    }
+                    Ok(_) => {}
+                    Err(e) => self.log(&format!(
+                        "{}: contributors failed: {e}",
+                        repo.name_with_owner
+                    )),
+                }
+            }
+        }
+
+        if star_events > 0 || contributor_events > 0 {
+            self.log(&format!(
+                "{star_events} dated stars, {contributor_events} external contributor records"
+            ));
+        }
 
         // ---- Stage 5: GitHub releases ----------------------------------
         progress.set(Stage::CollectingReleaseHistory, StageState::Running);

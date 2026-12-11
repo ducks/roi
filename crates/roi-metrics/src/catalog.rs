@@ -372,7 +372,7 @@ static METRICS: &[MetricDef] = &[
         definition: "Issues reopened after being closed during the period.",
         provenance: "GraphQL issue timeline ReopenedEvent.",
         limitations: "A contextual signal. Reopening can reflect good follow-through.",
-        implemented: false,
+        implemented: true,
     },
     MetricDef {
         id: "yanked_releases",
@@ -421,7 +421,7 @@ static METRICS: &[MetricDef] = &[
         provenance: "GraphQL stargazers with starredAt timestamps.",
         limitations: "Dated star events make this a genuine period metric, unlike current star \
              totals. Stars measure visibility, not use. A valuable internal tool may have none.",
-        implemented: false,
+        implemented: true,
     },
     MetricDef {
         id: "external_contributors",
@@ -432,7 +432,7 @@ static METRICS: &[MetricDef] = &[
              repositories during the period.",
         provenance: "Per-repository commit history grouped by author.",
         limitations: "Measures inbound collaboration, which depends on visibility.",
-        implemented: false,
+        implemented: true,
     },
 ];
 

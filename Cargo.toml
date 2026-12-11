@@ -15,7 +15,7 @@ members = [
 resolver = "3"
 
 [workspace.package]
-version = "20261210.0.1"
+version = "20261210.0.2"
 edition = "2024"
 license = "MIT"
 authors = ["Jake Goldsborough <github@pancakes.email>"]

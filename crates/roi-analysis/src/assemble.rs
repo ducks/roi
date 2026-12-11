@@ -728,7 +728,7 @@ pub fn build_report(
     );
 
     // ---- Adoption: downloads are a snapshot, never a period metric -----
-    let downloads = store.latest_cumulative(SourcePlatform::CratesIo, "downloads")?;
+    let downloads = store.latest_cumulative(developer_id, SourcePlatform::CratesIo, "downloads")?;
     let download_note = match downloads {
         Some((total, at)) => format!(
             "crates.io lifetime downloads across all collected crates stood at {total} when \
@@ -1087,6 +1087,7 @@ mod tests {
         let store = store_with_coverage();
         store
             .put_cumulative_snapshot(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "jobl",
                 "downloads",

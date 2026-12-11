@@ -100,6 +100,89 @@ impl Store {
 mod tests {
     use super::*;
 
+    /// Every query against a per-developer table must filter on the
+    /// developer.
+    ///
+    /// Scoping was added table by table, and the cumulative snapshots
+    /// pair was missed: the signature took a developer and the SQL
+    /// ignored it, so one account's download total appeared on
+    /// another's report. A reviewer cannot reliably spot that.
+    ///
+    /// Works on whole function bodies rather than individual string
+    /// literals, because a query and its predicate can sit in different
+    /// literals and an earlier version of this check passed with the
+    /// real bug reintroduced.
+    #[test]
+    fn no_function_touches_a_per_developer_table_without_scoping_it() {
+        const SCOPED_TABLES: [&str; 4] =
+            ["events", "repositories", "packages", "cumulative_snapshots"];
+
+        let sources = [
+            ("events.rs", include_str!("events.rs")),
+            ("repositories.rs", include_str!("repositories.rs")),
+            ("coverage.rs", include_str!("coverage.rs")),
+        ];
+
+        let mut unscoped: Vec<String> = Vec::new();
+
+        for (file, src) in sources {
+            let body = src.split("#[cfg(test)]").next().unwrap_or(src);
+
+            // Split on function boundaries so a query and its predicate
+            // are examined together however they are formatted.
+            for chunk in body.split("\n    pub fn ").skip(1) {
+                let name = chunk
+                    .split(['(', '<'])
+                    .next()
+                    .unwrap_or("?")
+                    .trim()
+                    .to_string();
+                let upper = chunk.to_ascii_uppercase();
+
+                let touches = SCOPED_TABLES.iter().any(|t| {
+                    ["FROM ", "INTO ", "JOIN ", "UPDATE "]
+                        .iter()
+                        .any(|kw| upper.contains(&format!("{kw}{}", t.to_uppercase())))
+                });
+                if !touches {
+                    continue;
+                }
+
+                // Check the SQL, not the function. A signature that
+                // takes a developer and then ignores it is exactly the
+                // bug that shipped, and looking at the whole body would
+                // see the parameter name and pass.
+                //
+                // The SQL is every string literal in the body joined
+                // together, since a query and its predicate can sit in
+                // separate literals.
+                let sql: String = chunk
+                    .split('"')
+                    .skip(1)
+                    .step_by(2)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+
+                // A scoped table may also be reached through
+                // canonical_id, which identifies the same account, or
+                // through repository_id, which is itself scoped.
+                let scoped = sql.contains("developer_id")
+                    || sql.contains("canonical_id")
+                    || sql.contains("repository_id");
+
+                if !scoped {
+                    unscoped.push(format!("{file}::{name}"));
+                }
+            }
+        }
+
+        assert!(
+            unscoped.is_empty(),
+            "these functions touch a per-developer table without scoping it:\n  {}",
+            unscoped.join("\n  ")
+        );
+    }
+
     #[test]
     fn opening_in_memory_applies_the_schema() {
         let store = Store::open_in_memory().unwrap();

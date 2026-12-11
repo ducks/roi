@@ -929,7 +929,7 @@ impl<'a> Collector<'a> {
         // Read the real total from storage. Summing per-stage tallies
         // undercounted as stages were added, so the database is the
         // authority on what was actually written.
-        let written = self.store.total_events()? as usize;
+        let written = self.store.total_events(&developer_id)? as usize;
 
         Ok((outcomes, progress, written))
     }
@@ -1015,6 +1015,7 @@ impl<'a> Collector<'a> {
             let total: u64 = meta.versions.iter().filter_map(|v| v.downloads).sum();
             if total > 0 {
                 self.store.put_cumulative_snapshot(
+                    developer_id,
                     SourcePlatform::CratesIo,
                     &meta.name,
                     "downloads",

@@ -310,13 +310,18 @@ impl Store {
         Ok(n)
     }
 
-    /// Total events stored. Used to report a collection's real output
-    /// rather than a sum of per-stage tallies, which is easy to get wrong
-    /// as stages are added.
-    pub fn total_events(&self) -> Result<i64> {
-        Ok(self
-            .conn()
-            .query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0))?)
+    /// Events stored for one developer.
+    ///
+    /// Used to report a collection's real output rather than a sum of
+    /// per-stage tallies, which is easy to get wrong as stages are
+    /// added. Scoped, so a shared database does not report another
+    /// developer's observations as this run's output.
+    pub fn total_events(&self, developer_id: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM events WHERE developer_id = ?1",
+            params![developer_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// Record a reading of a cumulative counter, such as lifetime downloads.
@@ -326,6 +331,7 @@ impl Store {
     /// query picking it up as activity.
     pub fn put_cumulative_snapshot(
         &self,
+        developer_id: &str,
         platform: SourcePlatform,
         subject: &str,
         metric: &str,
@@ -333,16 +339,19 @@ impl Store {
         collected_at: DateTime<Utc>,
     ) -> Result<()> {
         self.conn().execute(
-            "INSERT INTO cumulative_snapshots (platform, subject, metric, value, collected_at)
-             VALUES (?1,?2,?3,?4,?5)
+            "INSERT INTO cumulative_snapshots
+                 (platform, subject, metric, value, collected_at, developer_id)
+             VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(platform, subject, metric, collected_at)
-             DO UPDATE SET value = excluded.value",
+             DO UPDATE SET value = excluded.value,
+                           developer_id = excluded.developer_id",
             params![
                 platform.slug(),
                 subject,
                 metric,
                 value as i64,
-                collected_at.to_rfc3339()
+                collected_at.to_rfc3339(),
+                developer_id
             ],
         )?;
         Ok(())
@@ -351,6 +360,7 @@ impl Store {
     /// The most recent reading of a cumulative counter, with its date.
     pub fn latest_cumulative(
         &self,
+        developer_id: &str,
         platform: SourcePlatform,
         metric: &str,
     ) -> Result<Option<(u64, DateTime<Utc>)>> {
@@ -365,15 +375,16 @@ impl Store {
                  FROM (
                      SELECT subject, value, collected_at
                      FROM cumulative_snapshots c
-                     WHERE platform = ?1 AND metric = ?2
+                     WHERE platform = ?1 AND metric = ?2 AND developer_id = ?3
                        AND collected_at = (
                            SELECT MAX(collected_at) FROM cumulative_snapshots
                            WHERE platform = c.platform
                              AND metric = c.metric
                              AND subject = c.subject
+                             AND developer_id = c.developer_id
                        )
                  ) AS latest",
-                params![platform.slug(), metric],
+                params![platform.slug(), metric, developer_id],
                 |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<String>>(1)?)),
             )
             .ok();
@@ -784,6 +795,7 @@ mod tests {
         for (i, name) in ["a", "b", "c"].iter().enumerate() {
             store
                 .put_cumulative_snapshot(
+                    "github:ducks",
                     SourcePlatform::CratesIo,
                     name,
                     "downloads",
@@ -793,7 +805,7 @@ mod tests {
                 .unwrap();
         }
         let (total, _) = store
-            .latest_cumulative(SourcePlatform::CratesIo, "downloads")
+            .latest_cumulative("github:ducks", SourcePlatform::CratesIo, "downloads")
             .unwrap()
             .unwrap();
         assert_eq!(total, 300, "every subject contributes its latest reading");
@@ -804,6 +816,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .put_cumulative_snapshot(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "a",
                 "downloads",
@@ -813,6 +826,7 @@ mod tests {
             .unwrap();
         store
             .put_cumulative_snapshot(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "a",
                 "downloads",
@@ -822,7 +836,7 @@ mod tests {
             .unwrap();
 
         let (total, _) = store
-            .latest_cumulative(SourcePlatform::CratesIo, "downloads")
+            .latest_cumulative("github:ducks", SourcePlatform::CratesIo, "downloads")
             .unwrap()
             .unwrap();
         assert_eq!(total, 250, "the older reading must not be added again");
@@ -833,6 +847,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         store
             .put_cumulative_snapshot(
+                "github:ducks",
                 SourcePlatform::CratesIo,
                 "jobl",
                 "downloads",
@@ -849,7 +864,7 @@ mod tests {
         assert_eq!(events, 0);
 
         let (value, _at) = store
-            .latest_cumulative(SourcePlatform::CratesIo, "downloads")
+            .latest_cumulative("github:ducks", SourcePlatform::CratesIo, "downloads")
             .unwrap()
             .unwrap();
         assert_eq!(value, 557);

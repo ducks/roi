@@ -119,6 +119,11 @@ impl Store {
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
+    /// Record a repository's language byte count.
+    ///
+    /// Not scoped directly: `repository_id` comes from
+    /// [`Self::put_repository`], which is scoped, so a row here can only
+    /// reference a repository already attributed to one developer.
     pub fn put_repository_language(
         &self,
         repository_id: i64,

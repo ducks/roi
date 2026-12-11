@@ -653,32 +653,47 @@ pub fn build_report(
         ),
     );
 
+    // A metric whose own collection failed reports unavailable rather
+    // than a zero. The source may be perfectly readable while one
+    // metric within it is not, as when a token reads a star count but
+    // not the dated star history it needs.
+    let with_note = |id: &str, n: i64, p: Period| -> Result<MetricValue> {
+        Ok(match store.metric_note(developer_id, id)? {
+            Some(note) => MetricValue {
+                value: None,
+                coverage: Coverage::Unavailable { reason: note },
+                period: p,
+            },
+            None => value_with(n as f64, p, gh_cov(p)),
+        })
+    };
+
     builder = builder.metric(
         "stars_gained",
-        value_with(
-            store.stars_gained_in(periods.baseline)? as f64,
+        with_note(
+            "stars_gained",
+            store.stars_gained_in(periods.baseline)?,
             periods.baseline,
-            gh_cov(periods.baseline),
-        ),
-        value_with(
-            store.stars_gained_in(periods.comparison)? as f64,
+        )?,
+        with_note(
+            "stars_gained",
+            store.stars_gained_in(periods.comparison)?,
             periods.comparison,
-            gh_cov(periods.comparison),
-        ),
+        )?,
     );
 
     builder = builder.metric(
         "external_contributors",
-        value_with(
-            store.external_contributors_in(periods.baseline)? as f64,
+        with_note(
+            "external_contributors",
+            store.external_contributors_in(periods.baseline)?,
             periods.baseline,
-            gh_cov(periods.baseline),
-        ),
-        value_with(
-            store.external_contributors_in(periods.comparison)? as f64,
+        )?,
+        with_note(
+            "external_contributors",
+            store.external_contributors_in(periods.comparison)?,
             periods.comparison,
-            gh_cov(periods.comparison),
-        ),
+        )?,
     );
 
     // ---- Adoption: downloads are a snapshot, never a period metric -----

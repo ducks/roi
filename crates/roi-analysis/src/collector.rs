@@ -701,6 +701,11 @@ impl<'a> Collector<'a> {
 
         let mut star_events = 0usize;
         let mut contributor_events = 0usize;
+        // A token without permission for the stargazers connection must
+        // produce "unavailable" rather than a confident zero. Counted
+        // here and recorded as coverage below.
+        let mut star_failures = 0usize;
+        let contributor_failures = 0usize;
 
         for repo in repos
             .iter()
@@ -751,7 +756,10 @@ impl<'a> Collector<'a> {
                             .collect();
                         star_events += self.store.put_events(&events)?;
                     }
-                    Err(e) => self.log(&format!("{}: stars failed: {e}", repo.name_with_owner)),
+                    Err(e) => {
+                        star_failures += 1;
+                        self.log(&format!("{}: stars failed: {e}", repo.name_with_owner));
+                    }
                 }
             }
 
@@ -809,10 +817,35 @@ impl<'a> Collector<'a> {
             }
         }
 
-        if star_events > 0 || contributor_events > 0 {
-            self.log(&format!(
-                "{star_events} dated stars, {contributor_events} external contributor records"
-            ));
+        self.log(&format!(
+            "{star_events} dated stars, {contributor_events} external contributor records"
+        ));
+
+        // Record what could not be read, so the metrics report
+        // unavailable instead of a zero that looks like a measurement.
+        // The dated stargazers connection needs a permission that
+        // stargazerCount does not, so a minimal fine-grained token reads
+        // the count but not the history.
+        if star_failures > 0 && star_events == 0 {
+            self.store.put_adoption_note(
+                &developer_id,
+                "stars_gained",
+                &format!(
+                    "the dated stargazers connection could not be read for {star_failures} \
+                     repositories; a fine-grained token needs repository metadata permission \
+                     for star history, which is separate from the star count"
+                ),
+            )?;
+        }
+        if contributor_failures > 0 && contributor_events == 0 {
+            self.store.put_adoption_note(
+                &developer_id,
+                "external_contributors",
+                &format!(
+                    "repository history could not be read for {contributor_failures} \
+                     repositories"
+                ),
+            )?;
         }
 
         // ---- Stage 5: GitHub releases ----------------------------------

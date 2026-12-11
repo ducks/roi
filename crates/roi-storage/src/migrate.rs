@@ -29,6 +29,11 @@ static MIGRATIONS: &[Migration] = &[
         name: "package_repo_slug",
         sql: include_str!("../../../migrations/003_package_repo_slug.sql"),
     },
+    Migration {
+        version: 4,
+        name: "metric_notes",
+        sql: include_str!("../../../migrations/004_metric_notes.sql"),
+    },
 ];
 
 /// Apply every migration not yet recorded in `schema_migrations`.

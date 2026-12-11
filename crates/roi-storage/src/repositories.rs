@@ -498,6 +498,34 @@ impl Store {
         )?)
     }
 
+    /// Record why a specific metric could not be collected.
+    ///
+    /// Distinct from source coverage: a source can be readable while one
+    /// metric within it is not, as when a token reads a star count but
+    /// not the dated star history.
+    pub fn put_adoption_note(&self, developer_id: &str, metric_id: &str, note: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO metric_notes (developer_id, metric_id, note, recorded_at)
+             VALUES (?1,?2,?3,?4)
+             ON CONFLICT(developer_id, metric_id) DO UPDATE SET
+                 note = excluded.note, recorded_at = excluded.recorded_at",
+            params![developer_id, metric_id, note, Utc::now().to_rfc3339()],
+        )?;
+        Ok(())
+    }
+
+    /// A recorded reason a metric could not be collected, if any.
+    pub fn metric_note(&self, developer_id: &str, metric_id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn()
+            .query_row(
+                "SELECT note FROM metric_notes WHERE developer_id = ?1 AND metric_id = ?2",
+                params![developer_id, metric_id],
+                |r| r.get::<_, String>(0),
+            )
+            .ok())
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect

@@ -441,10 +441,20 @@ impl Store {
     /// All commits on the default branch of the developer's own
     /// repositories in a period, by anyone.
     ///
+    /// Restricted to repositories under `owner_login`. Attribution is
+    /// collected for third-party repositories too, and including those
+    /// would sum entire foreign projects the developer merely
+    /// contributed to.
+    ///
     /// Reported beside the owner-authored count so the difference is
     /// visible rather than assumed. A repository receiving 500 commits
     /// does not mean its owner authored 500.
-    pub fn repository_commits_total_in(&self, developer_id: &str, period: Period) -> Result<i64> {
+    pub fn repository_commits_total_in(
+        &self,
+        developer_id: &str,
+        owner_login: &str,
+        period: Period,
+    ) -> Result<i64> {
         Ok(self.conn().query_row(
             "SELECT COALESCE(SUM(
                  CAST(json_extract(payload_json, '$.repository_total') AS INTEGER)
@@ -453,11 +463,18 @@ impl Store {
              WHERE developer_id = ?3
                AND kind = 'repository_commits_attributed'
                AND occurred_at >= ?1 AND occurred_at < ?2
-               AND json_extract(payload_json, '$.repository_total') IS NOT NULL",
+               AND json_extract(payload_json, '$.repository_total') IS NOT NULL
+               -- Only repositories the developer owns. Attribution is
+               -- also collected for third-party repositories they
+               -- contributed to, and summing those counts whole foreign
+               -- projects: for one account nixpkgs alone contributed
+               -- 189,011 commits, of which the developer authored none.
+               AND LOWER(source_id) LIKE ?4 || '/%'",
             params![
                 period.start.to_rfc3339(),
                 period.end.to_rfc3339(),
-                developer_id
+                developer_id,
+                owner_login.to_ascii_lowercase()
             ],
             |r| r.get(0),
         )?)
@@ -753,7 +770,7 @@ mod tests {
         let p = Period::calendar_year(2026);
         assert_eq!(
             store
-                .repository_commits_total_in("github:ducks", p)
+                .repository_commits_total_in("github:ducks", "ducks", p)
                 .unwrap(),
             500
         );

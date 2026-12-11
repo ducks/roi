@@ -578,12 +578,13 @@ pub fn build_report(
     builder = builder.metric(
         "repository_commits_total",
         value_with(
-            store.repository_commits_total_in(developer_id, periods.baseline)? as f64,
+            store.repository_commits_total_in(developer_id, display_name, periods.baseline)? as f64,
             periods.baseline,
             gh_cov(periods.baseline),
         ),
         value_with(
-            store.repository_commits_total_in(developer_id, periods.comparison)? as f64,
+            store.repository_commits_total_in(developer_id, display_name, periods.comparison)?
+                as f64,
             periods.comparison,
             gh_cov(periods.comparison),
         ),

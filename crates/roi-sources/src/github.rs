@@ -327,6 +327,86 @@ impl GitHubAdapter {
         events
     }
 
+    /// Pull request, review and issue events for a period.
+    ///
+    /// GitHub reports these as period totals, like commits, so each
+    /// becomes one aggregate event anchored at the period start. Unlike
+    /// commits they are not apportioned across days: the contribution
+    /// calendar mixes all types together, so it cannot say which days
+    /// the pull requests fell on. An aggregate is honest about that;
+    /// spreading them by the calendar would invent timing.
+    ///
+    /// Anchoring at the period start means these events answer "how many
+    /// in this period" but cannot answer a question about a sub-period.
+    /// The evidence records the window so the aggregate is never
+    /// mistaken for a dated observation.
+    pub fn activity_total_events(
+        &self,
+        login: &str,
+        period: Period,
+        totals: &ContributionTotals,
+        collected_at: DateTime<Utc>,
+    ) -> Vec<Event> {
+        let actor = Actor {
+            platform: SourcePlatform::GitHub,
+            login: login.to_string(),
+            platform_id: None,
+            is_bot: false,
+        };
+
+        [
+            (
+                EventKind::PullRequestOpened,
+                totals.pull_requests,
+                "totalPullRequestContributions",
+            ),
+            (
+                EventKind::PullRequestReviewed,
+                totals.reviews,
+                "totalPullRequestReviewContributions",
+            ),
+            // Issues are deliberately absent. They are collected
+            // individually with their closure dates, which resolution
+            // time and backlog growth need, so emitting the period
+            // aggregate as well would double every issue count.
+        ]
+        .into_iter()
+        .filter(|(_, count, _)| *count > 0)
+        .map(|(kind, count, field)| Event {
+            id: Event::derive_id(
+                SourcePlatform::GitHub,
+                kind,
+                &format!("{login}@{}", period.start.date_naive()),
+                period.start,
+            ),
+            schema_version: roi_core::EVENT_SCHEMA_VERSION,
+            kind,
+            occurred_at: period.start,
+            platform: SourcePlatform::GitHub,
+            source_id: format!("{login}@{}", period.start.date_naive()),
+            actor: Some(actor.clone()),
+            project: None,
+            payload: EventPayload::Commit {
+                repository: String::new(),
+                count,
+                repository_total: None,
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![Evidence {
+                source_ref: format!(
+                    "graphql:contributionsCollection.{field} = {count} for {} to {}, stored \
+                     as one aggregate because GitHub reports a period total rather than \
+                     dated events",
+                    period.start.date_naive(),
+                    period.end.date_naive()
+                ),
+                url: Some(format!("https://github.com/{login}")),
+                collected_at,
+            }],
+        })
+        .collect()
+    }
+
     /// Per-repository commit events for a period.
     ///
     /// Separate from [`Self::totals_to_events`] because these carry
@@ -528,6 +608,94 @@ impl GitHubAdapter {
         }
 
         Ok((repos, private_count))
+    }
+
+    /// Issues the developer opened in a period, with their closure
+    /// dates where closed.
+    ///
+    /// Needed for resolution time and backlog growth, which the period
+    /// totals cannot answer: a count of issues opened says nothing about
+    /// whether any were closed or how long it took.
+    ///
+    /// Splits the window when a period exceeds the search limit, the
+    /// same way pull request discovery does.
+    pub async fn issues_in(
+        &self,
+        login: &str,
+        period: Period,
+    ) -> Result<(Vec<IssueRecord>, bool), SourceError> {
+        let mut out: Vec<IssueRecord> = Vec::new();
+        let mut truncated = false;
+        let mut windows = vec![period];
+
+        while let Some(window) = windows.pop() {
+            let query = format!(
+                "is:issue author:{login} created:{}..{}",
+                window.start.date_naive(),
+                window.end.date_naive()
+            );
+
+            let count = {
+                let q = serde_json::json!({
+                    "query": PR_COUNT_QUERY,
+                    "variables": { "q": query }
+                });
+                let resp: GraphQlResponse<SearchData> =
+                    self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+                resp.into_data()?.search.issue_count
+            };
+
+            if count >= SEARCH_RESULT_CAP {
+                if let Some((a, b)) = split_period(window) {
+                    windows.push(a);
+                    windows.push(b);
+                    continue;
+                }
+                truncated = true;
+            }
+
+            let mut cursor: Option<String> = None;
+            let mut seen = 0u32;
+            loop {
+                let q = serde_json::json!({
+                    "query": ISSUES_QUERY,
+                    "variables": { "q": query, "cursor": cursor }
+                });
+                let resp: GraphQlResponse<IssueSearchData> =
+                    self.http.post_json(GRAPHQL_URL, &self.token, &q).await?;
+                let search = resp.into_data()?.search;
+
+                let page = search.nodes.len() as u32;
+                seen += page;
+
+                for n in search.nodes {
+                    let (Some(created), Some(repo)) = (n.created_at, n.repository) else {
+                        continue;
+                    };
+                    // A private repository's issues must not be stored,
+                    // for the same reason its name must not be.
+                    if repo.is_private {
+                        continue;
+                    }
+                    out.push(IssueRecord {
+                        repository: repo.name_with_owner,
+                        number: n.number.unwrap_or(0),
+                        created_at: created,
+                        closed_at: n.closed_at,
+                    });
+                }
+
+                if !search.page_info.has_next_page || page == 0 {
+                    break;
+                }
+                cursor = search.page_info.end_cursor;
+                if cursor.is_none() || seen >= SEARCH_RESULT_CAP {
+                    break;
+                }
+            }
+        }
+
+        Ok((out, truncated))
     }
 
     /// Which package manifests a repository contains at its root.
@@ -1149,6 +1317,65 @@ query($q:String!, $cursor:String) {
 }
 "#;
 
+/// An issue with the timestamps resolution metrics need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IssueRecord {
+    pub repository: String,
+    pub number: u64,
+    pub created_at: DateTime<Utc>,
+    pub closed_at: Option<DateTime<Utc>>,
+}
+
+impl IssueRecord {
+    /// Days from opening to closing, where closed.
+    pub fn resolution_days(&self) -> Option<f64> {
+        self.closed_at
+            .map(|c| (c - self.created_at).num_seconds() as f64 / 86_400.0)
+            .filter(|d| *d >= 0.0)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct IssueSearchData {
+    pub search: IssueSearchResults,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueSearchResults {
+    #[serde(default)]
+    pub page_info: SearchPageInfo,
+    #[serde(default)]
+    pub nodes: Vec<IssueNode>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IssueNode {
+    #[serde(default)]
+    pub number: Option<u64>,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub closed_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    pub repository: Option<SearchRepo>,
+}
+
+pub const ISSUES_QUERY: &str = r#"
+query($q:String!, $cursor:String) {
+  search(query:$q, type:ISSUE, first:100, after:$cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes {
+      ... on Issue {
+        number createdAt closedAt
+        repository { nameWithOwner isPrivate }
+      }
+    }
+  }
+}
+"#;
+
 pub const ROOT_TREE_QUERY: &str = r#"
 query($owner:String!, $name:String!) {
   repository(owner:$owner, name:$name) {
@@ -1509,6 +1736,73 @@ mod tests {
     }
 
     #[test]
+    fn activity_totals_become_one_aggregate_event_each() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events = adapter.activity_total_events(
+            "ducks",
+            Period::calendar_year(2026),
+            &totals(),
+            Utc::now(),
+        );
+
+        assert_eq!(events.len(), 2, "pull requests and reviews");
+        let by_kind: std::collections::HashMap<_, _> =
+            events.iter().map(|e| (e.kind, e.weight())).collect();
+        assert_eq!(by_kind[&EventKind::PullRequestOpened], 411);
+        assert_eq!(by_kind[&EventKind::PullRequestReviewed], 32);
+        // Issues are collected individually, so emitting the period
+        // aggregate too would double every issue count.
+        assert!(
+            !by_kind.contains_key(&EventKind::IssueOpened),
+            "the issue aggregate must not duplicate the individual issues"
+        );
+    }
+
+    #[test]
+    fn a_zero_activity_total_produces_no_event() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let mut t = totals();
+        t.reviews = 0;
+        let events =
+            adapter.activity_total_events("ducks", Period::calendar_year(2026), &t, Utc::now());
+        // Pull requests remain; reviews are zero, and issues are not
+        // emitted here because they are collected individually.
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, EventKind::PullRequestOpened);
+    }
+
+    #[test]
+    fn activity_events_disclose_that_they_are_period_aggregates() {
+        // They are anchored at the period start, so the evidence must
+        // say so rather than letting the date read as when it happened.
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let events = adapter.activity_total_events(
+            "ducks",
+            Period::calendar_year(2026),
+            &totals(),
+            Utc::now(),
+        );
+        let ev = &events[0].evidence[0].source_ref;
+        assert!(ev.contains("period total"));
+        assert!(ev.contains("contributionsCollection"));
+    }
+
+    #[test]
+    fn activity_events_do_not_collide_with_commit_events() {
+        let http = HttpClient::new("roi-test/0.1").unwrap();
+        let adapter = GitHubAdapter::new(http, "token");
+        let p = Period::calendar_year(2026);
+        let activity = adapter.activity_total_events("ducks", p, &totals(), Utc::now());
+        let commits = adapter.totals_to_events("ducks", p, &totals(), Utc::now());
+        for a in &activity {
+            assert!(commits.iter().all(|c| c.id != a.id));
+        }
+    }
+
+    #[test]
     fn the_repository_breakdown_is_a_separate_event_set() {
         let http = HttpClient::new("roi-test/0.1").unwrap();
         let adapter = GitHubAdapter::new(http, "token");
@@ -1715,6 +2009,59 @@ mod tests {
             .filter_map(|n| n.repository)
             .collect();
         assert!(repos.is_empty());
+    }
+
+    #[test]
+    fn issue_records_compute_resolution_time() {
+        let open = IssueRecord {
+            repository: "ducks/a".into(),
+            number: 1,
+            created_at: Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap(),
+            closed_at: None,
+        };
+        assert_eq!(
+            open.resolution_days(),
+            None,
+            "an open issue has no resolution time"
+        );
+
+        let closed = IssueRecord {
+            closed_at: Some(Utc.with_ymd_and_hms(2026, 5, 4, 12, 0, 0).unwrap()),
+            ..open.clone()
+        };
+        assert_eq!(closed.resolution_days(), Some(3.5));
+    }
+
+    #[test]
+    fn a_closure_before_creation_is_rejected_rather_than_negative() {
+        let weird = IssueRecord {
+            repository: "ducks/a".into(),
+            number: 1,
+            created_at: Utc.with_ymd_and_hms(2026, 5, 10, 0, 0, 0).unwrap(),
+            closed_at: Some(Utc.with_ymd_and_hms(2026, 5, 1, 0, 0, 0).unwrap()),
+        };
+        assert_eq!(weird.resolution_days(), None);
+    }
+
+    #[test]
+    fn parses_an_issue_search_response_and_skips_private_repositories() {
+        let body = r#"{"data":{"search":{
+            "pageInfo":{"hasNextPage":false,"endCursor":null},
+            "nodes":[
+              {"number":1,"createdAt":"2026-09-06T00:00:00Z","closedAt":"2026-09-06T06:00:00Z",
+               "repository":{"nameWithOwner":"example/public-thing","isPrivate":false}},
+              {"number":2,"createdAt":"2026-09-07T00:00:00Z","closedAt":null,
+               "repository":{"nameWithOwner":"acme-internal/secret","isPrivate":true}}
+            ]}}}"#;
+        let resp: GraphQlResponse<IssueSearchData> = serde_json::from_str(body).unwrap();
+        let nodes = resp.into_data().unwrap().search.nodes;
+
+        let public: Vec<_> = nodes
+            .into_iter()
+            .filter(|n| n.repository.as_ref().is_some_and(|r| !r.is_private))
+            .collect();
+        assert_eq!(public.len(), 1);
+        assert_eq!(public[0].number, Some(1));
     }
 
     #[test]

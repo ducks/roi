@@ -3,7 +3,7 @@
 use crate::collect::{Progress, Stage, StageState};
 use anyhow::{Context, Result};
 use chrono::Utc;
-use roi_core::{Confidence, Coverage, Event, Period, SourcePlatform};
+use roi_core::{Confidence, Coverage, Event, EventKind, EventPayload, Period, SourcePlatform};
 use roi_identity::{Resolver, association_for};
 use roi_sources::crates_io::CratesIoAdapter;
 use roi_sources::github::GitHubAdapter;
@@ -235,6 +235,85 @@ impl<'a> Collector<'a> {
                     // entering period totals.
                     let events = github.totals_to_events(login, *period, &totals, Utc::now());
                     self.store.put_events(&events)?;
+
+                    // Pull requests, reviews and issues are reported as
+                    // period totals. These were previously fetched,
+                    // logged and discarded, leaving their metrics empty.
+                    let activity =
+                        github.activity_total_events(login, *period, &totals, Utc::now());
+                    self.store.put_events(&activity)?;
+
+                    // Individual issues, with closure dates. The period
+                    // total says how many were opened but nothing about
+                    // whether any closed or how long they took, which
+                    // resolution time and backlog growth both need.
+                    match github.issues_in(login, *period).await {
+                        Ok((issues, issue_truncated)) => {
+                            let events: Vec<Event> = issues
+                                .iter()
+                                .flat_map(|i| {
+                                    let opened = Event {
+                                        id: Event::derive_id(
+                                            SourcePlatform::GitHub,
+                                            EventKind::IssueOpened,
+                                            &format!("{}#{}", i.repository, i.number),
+                                            i.created_at,
+                                        ),
+                                        schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                                        kind: EventKind::IssueOpened,
+                                        occurred_at: i.created_at,
+                                        platform: SourcePlatform::GitHub,
+                                        source_id: format!("{}#{}", i.repository, i.number),
+                                        actor: None,
+                                        project: Some(i.repository.clone()),
+                                        payload: EventPayload::Issue {
+                                            repository: i.repository.clone(),
+                                            number: i.number,
+                                        },
+                                        attribution: Confidence::Verified,
+                                        evidence: vec![],
+                                    };
+                                    // A closure is its own dated event,
+                                    // so an issue opened in one period
+                                    // and closed in another is counted
+                                    // in the period it actually closed.
+                                    let closed = i.closed_at.map(|at| Event {
+                                        id: Event::derive_id(
+                                            SourcePlatform::GitHub,
+                                            EventKind::IssueClosed,
+                                            &format!("{}#{}", i.repository, i.number),
+                                            at,
+                                        ),
+                                        schema_version: roi_core::EVENT_SCHEMA_VERSION,
+                                        kind: EventKind::IssueClosed,
+                                        occurred_at: at,
+                                        platform: SourcePlatform::GitHub,
+                                        source_id: format!("{}#{}", i.repository, i.number),
+                                        actor: None,
+                                        project: Some(i.repository.clone()),
+                                        payload: EventPayload::Issue {
+                                            repository: i.repository.clone(),
+                                            number: i.number,
+                                        },
+                                        attribution: Confidence::Verified,
+                                        evidence: vec![],
+                                    });
+                                    std::iter::once(opened).chain(closed)
+                                })
+                                .collect();
+
+                            self.store.put_events(&events)?;
+                            self.log(&format!(
+                                "{}: {} issues ({} closed){}",
+                                period.label(),
+                                issues.len(),
+                                issues.iter().filter(|i| i.closed_at.is_some()).count(),
+                                if issue_truncated { ", truncated" } else { "" }
+                            ));
+                        }
+                        Err(e) => self.log(&format!("{}: issues failed: {e}", period.label())),
+                    }
+
                     let coverage = totals.coverage();
                     self.store.put_coverage(
                         &developer_id,

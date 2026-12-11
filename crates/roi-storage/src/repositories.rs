@@ -378,6 +378,87 @@ impl Store {
         )?)
     }
 
+    /// All commits on the default branch of the developer's own
+    /// repositories in a period, by anyone.
+    ///
+    /// Reported beside the owner-authored count so the difference is
+    /// visible rather than assumed. A repository receiving 500 commits
+    /// does not mean its owner authored 500.
+    pub fn repository_commits_total_in(&self, period: Period) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COALESCE(SUM(
+                 CAST(json_extract(payload_json, '$.repository_total') AS INTEGER)
+             ), 0)
+             FROM events
+             WHERE kind = 'repository_commits_attributed'
+               AND occurred_at >= ?1 AND occurred_at < ?2
+               AND json_extract(payload_json, '$.repository_total') IS NOT NULL",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Median days from opening to closing, for issues closed in a
+    /// period.
+    ///
+    /// Covers only closed issues, so a backlog of old open issues is
+    /// invisible here, and self-filed issues closed immediately pull the
+    /// median down. Returns `None` when nothing closed, which is
+    /// different from a median of zero.
+    pub fn median_issue_resolution_days(&self, period: Period) -> Result<Option<f64>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT CAST(julianday(c.occurred_at) - julianday(o.occurred_at) AS REAL)
+             FROM events c
+             JOIN events o
+               ON o.source_id = c.source_id AND o.kind = 'issue_opened'
+             WHERE c.kind = 'issue_closed'
+               AND c.occurred_at >= ?1 AND c.occurred_at < ?2
+               AND julianday(c.occurred_at) >= julianday(o.occurred_at)",
+        )?;
+        let rows = stmt.query_map(
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get::<_, f64>(0),
+        )?;
+
+        let mut days: Vec<f64> = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        if days.is_empty() {
+            return Ok(None);
+        }
+        days.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mid = days.len() / 2;
+        Ok(Some(if days.len().is_multiple_of(2) {
+            (days[mid - 1] + days[mid]) / 2.0
+        } else {
+            days[mid]
+        }))
+    }
+
+    /// Issues opened minus issues closed in a period.
+    ///
+    /// A growing backlog can indicate more users as readily as neglect,
+    /// which is why the metric is contextual rather than evaluative.
+    pub fn backlog_change_in(&self, period: Period) -> Result<i64> {
+        let count = |kind: &str| -> Result<i64> {
+            Ok(self.conn().query_row(
+                "SELECT COUNT(*) FROM events
+                 WHERE kind = ?1 AND occurred_at >= ?2 AND occurred_at < ?3",
+                params![kind, period.start.to_rfc3339(), period.end.to_rfc3339()],
+                |r| r.get(0),
+            )?)
+        };
+        // Only individually collected issues carry a repository and
+        // number; the period-total aggregate has an empty repository and
+        // would double-count, so it is excluded by source_id shape.
+        let opened: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM events
+             WHERE kind = 'issue_opened' AND source_id LIKE '%#%'
+               AND occurred_at >= ?1 AND occurred_at < ?2",
+            params![period.start.to_rfc3339(), period.end.to_rfc3339()],
+            |r| r.get(0),
+        )?;
+        Ok(opened - count("issue_closed")?)
+    }
+
     /// Total archived repositories.
     ///
     /// A count rather than a period metric: ROI does not yet collect
@@ -457,6 +538,53 @@ mod tests {
 
     fn at(y: i32, m: u32, d: u32) -> DateTime<Utc> {
         Utc.with_ymd_and_hms(y, m, d, 0, 0, 0).unwrap()
+    }
+
+    #[test]
+    fn repository_totals_are_summed_separately_from_owner_commits() {
+        let mut store = Store::open_in_memory().unwrap();
+        use roi_core::{Actor, Confidence, Event, EventKind, EventPayload};
+
+        let mk = |repo: &str, mine: u32, all: u32| Event {
+            id: format!("rc-{repo}"),
+            schema_version: 1,
+            kind: EventKind::RepositoryCommitsAttributed,
+            occurred_at: at(2026, 5, 1),
+            platform: SourcePlatform::GitHub,
+            source_id: repo.to_string(),
+            actor: Some(Actor {
+                platform: SourcePlatform::GitHub,
+                login: "ducks".into(),
+                platform_id: None,
+                is_bot: false,
+            }),
+            project: None,
+            payload: EventPayload::Commit {
+                repository: repo.to_string(),
+                count: mine,
+                repository_total: Some(all),
+            },
+            attribution: Confidence::Verified,
+            evidence: vec![],
+        };
+        // The owner wrote 30 of 500 commits in these repositories.
+        store
+            .put_events(&[mk("ducks/a", 10, 200), mk("ducks/b", 20, 300)])
+            .unwrap();
+
+        let p = Period::calendar_year(2026);
+        assert_eq!(store.repository_commits_total_in(p).unwrap(), 500);
+        assert_eq!(
+            store
+                .sum_weight(
+                    EventKind::RepositoryCommitsAttributed,
+                    p,
+                    crate::events::ActorFilter::All
+                )
+                .unwrap(),
+            30,
+            "the owner's own commits must stay separate from the repository total"
+        );
     }
 
     #[test]

@@ -153,6 +153,94 @@ pub fn build_report(
         ),
     );
 
+    // Period totals GitHub reports directly, stored as one aggregate
+    // event each and summed by weight.
+    for (id, kind) in [
+        ("pull_requests_opened", EventKind::PullRequestOpened),
+        ("pull_requests_reviewed", EventKind::PullRequestReviewed),
+    ] {
+        builder = builder.metric(
+            id,
+            counted(
+                store,
+                kind,
+                periods.baseline,
+                filter,
+                gh_cov(periods.baseline),
+            )?,
+            counted(
+                store,
+                kind,
+                periods.comparison,
+                filter,
+                gh_cov(periods.comparison),
+            )?,
+        );
+    }
+
+    // Issues are counted from individually collected records rather
+    // than a period aggregate, so the count also supports resolution
+    // time and backlog growth.
+    builder = builder.metric(
+        "issues_opened",
+        counted(
+            store,
+            EventKind::IssueOpened,
+            periods.baseline,
+            filter,
+            gh_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::IssueOpened,
+            periods.comparison,
+            filter,
+            gh_cov(periods.comparison),
+        )?,
+    );
+
+    // Owner-authored commits in their own repositories. Deliberately
+    // distinct from the total by anyone: a repository receiving many
+    // commits does not mean its owner authored them.
+    builder = builder.metric(
+        "commits_authored_in_owned_repos",
+        counted(
+            store,
+            EventKind::RepositoryCommitsAttributed,
+            periods.baseline,
+            filter,
+            gh_cov(periods.baseline),
+        )?,
+        counted(
+            store,
+            EventKind::RepositoryCommitsAttributed,
+            periods.comparison,
+            filter,
+            gh_cov(periods.comparison),
+        )?,
+    );
+
+    // ROI does not collect an archive timestamp, so this is a current
+    // count rather than a period figure, shown as a snapshot.
+    let archived_total = store.repositories_archived_count()?;
+    builder = builder.metric(
+        "projects_archived",
+        MetricValue::unsupported(
+            periods.baseline,
+            "archive timestamps are not collected, so projects archived during a specific \
+             period cannot be counted",
+        ),
+        MetricValue {
+            value: Some(archived_total as f64),
+            coverage: Coverage::Unsupported {
+                reason: "a current count of archived repositories, not a period figure: ROI \
+                         does not collect the date a repository was archived"
+                    .into(),
+            },
+            period: periods.comparison,
+        },
+    );
+
     // ---- Delivery and distribution -------------------------------------
     let releases_b = logical_releases(store, periods.baseline, filter)?;
     let releases_c = logical_releases(store, periods.comparison, filter)?;
@@ -453,6 +541,56 @@ pub fn build_report(
          collect archive timestamps, so projects archived during a specific period cannot be \
          counted."
     ));
+
+    // Commits in the developer's own repositories by anyone, reported
+    // beside their own count so the gap is visible rather than assumed.
+    builder = builder.metric(
+        "repository_commits_total",
+        value_with(
+            store.repository_commits_total_in(periods.baseline)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.repository_commits_total_in(periods.comparison)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
+
+    let resolution = |p: Period| -> Result<MetricValue> {
+        Ok(match store.median_issue_resolution_days(p)? {
+            Some(d) => value_with(d, p, gh_cov(p)),
+            None => MetricValue {
+                value: None,
+                coverage: Coverage::Unsupported {
+                    reason: "no issue was closed in this period, so there is no interval to \
+                             take a median of"
+                        .into(),
+                },
+                period: p,
+            },
+        })
+    };
+    builder = builder.metric(
+        "median_issue_resolution_days",
+        resolution(periods.baseline)?,
+        resolution(periods.comparison)?,
+    );
+
+    builder = builder.metric(
+        "backlog_growth",
+        value_with(
+            store.backlog_change_in(periods.baseline)? as f64,
+            periods.baseline,
+            gh_cov(periods.baseline),
+        ),
+        value_with(
+            store.backlog_change_in(periods.comparison)? as f64,
+            periods.comparison,
+            gh_cov(periods.comparison),
+        ),
+    );
 
     // ---- Quality and reliability ---------------------------------------
     //

@@ -405,8 +405,33 @@ fn load_report(
         ));
     }
 
-    let periods = state.config.period_pair();
     let developer_id = format!("github:{login}");
+    let periods = match store.latest_collected_pair(
+        &developer_id,
+        state.config.default_baseline,
+        state.config.default_comparison,
+    ) {
+        Ok(Some(pair)) => pair,
+        Ok(None) => {
+            return Err(message(
+                state,
+                StatusCode::NOT_FOUND,
+                "No report yet",
+                &format!("No collected comparison is available for {login} on this instance."),
+                Some("Submit the username from the home page to queue one.".into()),
+            ));
+        }
+        Err(e) => {
+            tracing::error!("report period lookup failed for {login}: {e}");
+            return Err(message(
+                state,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Could not load the report",
+                "The stored analysis could not be read.",
+                None,
+            ));
+        }
+    };
 
     match roi_analysis::build_report(
         &store,
@@ -417,21 +442,7 @@ fn load_report(
         state.config.maintenance_commit_threshold,
         state.config.language_byte_threshold,
     ) {
-        Ok(report) => {
-            // A report with nothing comparable means no collection has
-            // happened, which must read as "not analyzed" rather than as
-            // a developer with no activity.
-            if report.headline_metrics().is_empty() {
-                return Err(message(
-                    state,
-                    StatusCode::NOT_FOUND,
-                    "No report yet",
-                    &format!("No analysis has been completed for {login} on this instance."),
-                    Some("Submit the username from the home page to queue one.".into()),
-                ));
-            }
-            Ok(report)
-        }
+        Ok(report) => Ok(report),
         Err(e) => {
             tracing::error!("report build failed for {login}: {e}");
             Err(message(
@@ -1095,6 +1106,92 @@ fn uuid_like() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn historical_report_state(coverage: roi_core::Coverage) -> Arc<AppState> {
+        use chrono::TimeZone;
+        let store = roi_storage::Store::open_in_memory().unwrap();
+        store.upsert_developer("github:ducks", None).unwrap();
+        // Deliberately in the past: both daily rollover and year rollover
+        // have occurred by the time this report is requested.
+        let cutoff = Utc.with_ymd_and_hms(2020, 12, 11, 0, 0, 0).unwrap();
+        let pair = roi_core::PeriodPair::year_to_date(2019, 2020, cutoff);
+        for period in [pair.baseline, pair.comparison] {
+            store
+                .put_coverage(
+                    "github:ducks",
+                    roi_core::SourcePlatform::GitHub,
+                    period,
+                    &coverage,
+                )
+                .unwrap();
+        }
+        AppState::new(
+            crate::state::WebConfig {
+                default_baseline: 2019,
+                default_comparison: 2020,
+                ..Default::default()
+            },
+            ":memory:",
+            store,
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn collected_reports_and_exports_survive_day_and_year_rollover() {
+        let state = historical_report_state(roi_core::Coverage::Complete);
+        let report = load_report(&state, "ducks").unwrap();
+        assert_eq!(report.baseline_label, "2019-01-01 to 2019-12-11");
+        assert_eq!(report.comparison_label, "2020-01-01 to 2020-12-11");
+        assert!(!report.headline_metrics().is_empty());
+        let page = developer(State(state.clone()), Path("ducks".into())).await;
+        assert_eq!(page.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(page.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("2020-01-01 to 2020-12-11"));
+        assert_eq!(
+            export_json(State(state.clone()), Path("ducks".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            export_csv(State(state.clone()), Path("ducks".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            export_markdown(State(state.clone()), Path("ducks".into()))
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            metric_drilldown(
+                State(state.clone()),
+                Path(("ducks".into(), "commits_authored".into()))
+            )
+            .await
+            .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            load_report(&state, "never-collected").unwrap_err().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[test]
+    fn failed_coverage_is_not_misreported_as_no_analysis() {
+        let state = historical_report_state(roi_core::Coverage::Unavailable {
+            reason: "API temporarily unavailable".into(),
+        });
+        let report = load_report(&state, "ducks").unwrap();
+        assert!(report.headline_metrics().is_empty());
+        assert_eq!(report.comparison_label, "2020-01-01 to 2020-12-11");
+    }
 
     fn headers_with(name: &'static str, value: &str) -> HeaderMap {
         let mut h = HeaderMap::new();

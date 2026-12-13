@@ -1,7 +1,8 @@
 //! Persisting what a collection run actually managed to see.
 
 use chrono::Utc;
-use roi_core::{Coverage, Period, SourcePlatform};
+use roi_core::period::PeriodAlignment;
+use roi_core::{Coverage, Period, PeriodPair, SourcePlatform};
 use rusqlite::params;
 
 use crate::{Result, Store};
@@ -78,6 +79,45 @@ impl Store {
         Ok(row.map(|(state, detail)| rebuild_coverage(&state, detail)))
     }
 
+    /// Latest aligned pair actually collected for this developer and these years.
+    /// Reading a report must not advance its cutoff with the wall clock: that
+    /// would ask for coverage that yesterday's collection could not provide.
+    /// Use exact stored windows, since slicing apportioned commit totals changes
+    /// their meaning. Failed/partial sources remain reportable as such.
+    pub fn latest_collected_pair(
+        &self,
+        developer_id: &str,
+        baseline_year: i32,
+        comparison_year: i32,
+    ) -> Result<Option<PeriodPair>> {
+        let mut stmt = self.conn().prepare(
+            "SELECT period_start, period_end FROM source_coverage
+             WHERE developer_id = ?1 AND platform = 'github'
+             ORDER BY period_end DESC",
+        )?;
+        let periods = stmt
+            .query_map([developer_id], |row| {
+                Ok(Period::new(row.get(0)?, row.get(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        use chrono::Datelike;
+        for comparison in periods.iter().filter(|p| {
+            p.start.year() == comparison_year
+                && p.start == Period::calendar_year(comparison_year).start
+        }) {
+            for baseline in periods.iter().filter(|p| {
+                p.start.year() == baseline_year
+                    && p.start == Period::calendar_year(baseline_year).start
+            }) {
+                let pair = PeriodPair::new(*baseline, *comparison);
+                if pair.alignment() != PeriodAlignment::Mismatched {
+                    return Ok(Some(pair));
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Every coverage row for a period, for the report's source summary.
     pub fn coverage_summary(
         &self,
@@ -135,6 +175,57 @@ fn rebuild_coverage(state: &str, detail: Option<String>) -> Coverage {
 mod tests {
     use super::*;
     use chrono::TimeZone;
+
+    #[test]
+    fn collected_pair_requires_matching_windows_and_preserves_developer_scope() {
+        let store = Store::open_in_memory().unwrap();
+        let old = Utc.with_ymd_and_hms(2026, 12, 11, 0, 0, 0).unwrap();
+        let new = Utc.with_ymd_and_hms(2026, 12, 13, 0, 0, 0).unwrap();
+        let pair = PeriodPair::year_to_date(2025, 2026, old);
+        for p in [pair.baseline, pair.comparison] {
+            store
+                .put_coverage("d", SourcePlatform::GitHub, p, &Coverage::Complete)
+                .unwrap();
+        }
+        let newer = PeriodPair::year_to_date(2025, 2026, new);
+        store
+            .put_coverage(
+                "d",
+                SourcePlatform::GitHub,
+                newer.comparison,
+                &Coverage::Complete,
+            )
+            .unwrap();
+        store
+            .put_coverage(
+                "other",
+                SourcePlatform::GitHub,
+                newer.baseline,
+                &Coverage::Complete,
+            )
+            .unwrap();
+        assert_eq!(
+            store.latest_collected_pair("d", 2025, 2026).unwrap(),
+            Some(pair)
+        );
+        assert_eq!(
+            store.latest_collected_pair("unknown", 2025, 2026).unwrap(),
+            None
+        );
+        assert_eq!(store.latest_collected_pair("d", 2023, 2024).unwrap(), None);
+        store
+            .put_coverage(
+                "d",
+                SourcePlatform::GitHub,
+                newer.baseline,
+                &Coverage::Complete,
+            )
+            .unwrap();
+        assert_eq!(
+            store.latest_collected_pair("d", 2025, 2026).unwrap(),
+            Some(newer)
+        );
+    }
 
     #[test]
     fn coverage_round_trips_with_its_detail() {
